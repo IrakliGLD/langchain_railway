@@ -45,6 +45,8 @@ where `<X>` was correct and `<Y>` is "safer" (`KNOWLEDGE` or `TIMESERIES`). The 
 
 **Also check the retrieval tier**: LIST is a data shape elsewhere, so a legal list used to be searched at LIGHT (two passages) or SKIP. `_resolve_vector_retrieval_tier` now gives it FULL.
 
+**Also check the renderer**: `_enforce_atomic_conceptual_list` used to replace the whole answer with its claims, which dropped the scope, exceptions and article references (2026-12-24: a temporary-registration rule read as the general one). It now keeps the answer and adds the claims only when the answer shows no list.
+
 **OBSERVED** (2026-05-09): "who can trade on the exchange during transitory model" — LLM correctly emitted `LIST`, code overrode to `KNOWLEDGE`, narrative output added "Commercial Importers (Traders)" which was not in the source. Fix in progress (Phase 3 of the 2026-05 fix series).
 
 ## C. Router misclassification

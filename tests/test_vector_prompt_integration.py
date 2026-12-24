@@ -213,7 +213,10 @@ def test_regulatory_list_summary_renders_one_visible_bullet_per_claim(monkeypatc
 
     out = summarizer.answer_conceptual(ctx)
 
-    assert out.summary.splitlines() == [f"- {claim}" for claim in claims]
+    text, _, bullets = out.summary.partition("\n\n")
+    assert bullets.splitlines() == [f"- {claim}" for claim in claims]
+    # The prose stays: it can carry the scope and exceptions of the list.
+    assert text.startswith("Prose that accidentally merges")
     assert out.summary_claims == claims
 
 
