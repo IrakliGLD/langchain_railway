@@ -126,7 +126,7 @@ class TestTimeoutClassification:
     def test_wrapped_timeout_cause_is_timed_out(self):
         from utils.provider_attempts import classify_provider_failure
 
-        wrapper = RuntimeError("langchain wrapper")
+        wrapper = RuntimeError("client wrapper")
         wrapper.__cause__ = TimeoutError("inner timeout")
         assert classify_provider_failure(wrapper) is ProviderDeliveryDisposition.TIMED_OUT
 

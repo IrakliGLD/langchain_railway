@@ -12,8 +12,6 @@ updates:
     groups:
       provider-framework:
         patterns:
-          - "langchain*"
-          - "langsmith"
           - "openai"
           - "google-genai"
           - "tiktoken"

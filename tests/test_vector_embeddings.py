@@ -44,15 +44,14 @@ def test_google_sdk_uses_auth_key_header_without_oauth_bearer(monkeypatch):
 def test_get_embedding_provider_selects_openai(monkeypatch):
     captured = {}
 
-    class FakeEmbeddings:
+    class FakeOpenAI:
         def __init__(self, **kwargs):
             captured.update(kwargs)
+            self.embeddings = self
 
-        def embed_documents(self, texts):
-            return [[0.1] * 1536 for _ in texts]
-
-        def embed_query(self, text):
-            return [0.1] * 1536
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return types.SimpleNamespace(data=[types.SimpleNamespace(embedding=[0.1] * 1536) for _ in kwargs["input"]])
 
     monkeypatch.setenv("VECTOR_KNOWLEDGE_EMBEDDING_PROVIDER", "openai")
     monkeypatch.setenv("VECTOR_KNOWLEDGE_EMBEDDING_MODEL", "text-embedding-3-small")
@@ -60,11 +59,13 @@ def test_get_embedding_provider_selects_openai(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setitem(
         sys.modules,
-        "langchain_openai",
-        types.SimpleNamespace(OpenAIEmbeddings=FakeEmbeddings),
+        "openai",
+        types.SimpleNamespace(OpenAI=FakeOpenAI),
     )
 
     provider = vector_embeddings.get_embedding_provider()
+
+    assert provider.embed_query("question") == [0.1] * 1536
 
     assert isinstance(provider, vector_embeddings.OpenAIEmbeddingProvider)
     assert captured["model"] == "text-embedding-3-small"
@@ -343,7 +344,7 @@ def test_gemini_provider_requires_google_genai(monkeypatch):
 
 
 def test_get_embedding_provider_caches_instance_per_config(monkeypatch):
-    class FakeEmbeddings:
+    class FakeOpenAI:
         def __init__(self, **kwargs):
             pass
 
@@ -353,8 +354,8 @@ def test_get_embedding_provider_caches_instance_per_config(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setitem(
         sys.modules,
-        "langchain_openai",
-        types.SimpleNamespace(OpenAIEmbeddings=FakeEmbeddings),
+        "openai",
+        types.SimpleNamespace(OpenAI=FakeOpenAI),
     )
 
     vector_embeddings.reset_embedding_provider_cache()
@@ -376,7 +377,7 @@ def test_get_embedding_provider_caches_instance_per_config(monkeypatch):
 
 
 def test_embedding_provider_cache_rotates_when_credential_changes(monkeypatch):
-    class FakeEmbeddings:
+    class FakeOpenAI:
         def __init__(self, **kwargs):
             pass
 
@@ -385,8 +386,8 @@ def test_embedding_provider_cache_rotates_when_credential_changes(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "first-key")
     monkeypatch.setitem(
         sys.modules,
-        "langchain_openai",
-        types.SimpleNamespace(OpenAIEmbeddings=FakeEmbeddings),
+        "openai",
+        types.SimpleNamespace(OpenAI=FakeOpenAI),
     )
 
     first = vector_embeddings.get_embedding_provider()

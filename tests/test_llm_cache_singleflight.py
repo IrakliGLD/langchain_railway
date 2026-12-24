@@ -68,9 +68,10 @@ def test_stale_cancel_does_not_cancel_replacement_owner():
 
 def test_staleness_is_measured_from_the_leader_reservation():
     """A late follower waits only for the unused part of the owner's lease."""
-    cache = LLMResponseCache(coalesce_timeout=0.2)
+    # Waiting the whole lease takes 1 s, and the unused part 0.25 s. The gap leaves room for a busy machine.
+    cache = LLMResponseCache(coalesce_timeout=1.0)
     _value, stale_token = cache.get_or_reserve("prompt")
-    time.sleep(0.15)
+    time.sleep(0.75)
 
     started = time.monotonic()
     value, replacement_token = cache.get_or_reserve("prompt")
@@ -79,20 +80,20 @@ def test_staleness_is_measured_from_the_leader_reservation():
     assert value is None
     assert replacement_token is not None
     assert replacement_token is not stale_token
-    assert elapsed < 0.12
+    assert elapsed < 0.7
     assert cache.cancel_in_flight("prompt", token=replacement_token)
 
 
 def test_legacy_get_wait_is_measured_from_the_leader_reservation():
-    cache = LLMResponseCache(coalesce_timeout=0.2)
+    cache = LLMResponseCache(coalesce_timeout=1.0)
     assert cache.mark_in_flight("prompt")
-    time.sleep(0.15)
+    time.sleep(0.75)
 
     started = time.monotonic()
     assert cache.get("prompt") is None
     elapsed = time.monotonic() - started
 
-    assert elapsed < 0.12
+    assert elapsed < 0.7
     assert cache.cancel_in_flight("prompt")
 
 
@@ -100,20 +101,20 @@ def test_wait_preserves_the_callers_execution_budget(monkeypatch):
     """Coalescing must not consume time explicitly reserved for the next stage."""
     monkeypatch.setattr(llm_runtime, "REQUEST_CLEANUP_ALLOWANCE_MS", 10)
     monkeypatch.setattr(llm_runtime, "PROVIDER_MINIMUM_START_BUDGET_MS", 10)
-    cache = LLMResponseCache(coalesce_timeout=1.0)
+    cache = LLMResponseCache(coalesce_timeout=5.0)
     _value, stale_token = cache.get_or_reserve("prompt")
-    deadline = RequestDeadline.from_budget_ms(budget_ms=250, source="test")
+    deadline = RequestDeadline.from_budget_ms(budget_ms=1250, source="test")
 
     started = time.monotonic()
     with bind_request_execution_scope(deadline=deadline):
         value, replacement_token = cache.get_or_reserve(
-            "prompt", minimum_remaining_ms=180
+            "prompt", minimum_remaining_ms=900
         )
     elapsed = time.monotonic() - started
 
     assert value is None
     assert replacement_token is not None
     assert replacement_token is not stale_token
-    assert elapsed < 0.14
-    assert deadline.remaining_ms() >= 140
+    assert elapsed < 0.7
+    assert deadline.remaining_ms() >= 550
     assert cache.cancel_in_flight("prompt", token=replacement_token)

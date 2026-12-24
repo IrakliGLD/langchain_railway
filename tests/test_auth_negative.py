@@ -1,6 +1,6 @@
 """Negative JWT and gateway-only auth tests (F10-SEC-01 B2.A.3).
 
-Pins the PyJWT 2.13 rejection matrix for utils.auth: unsupported algorithms,
+Pins the PyJWT rejection matrix for utils.auth: unsupported algorithms,
 malformed tokens, critical-header handling, claim/expiry/audience policy, and
 gateway-only behavior. Public bearer auth stays disabled in production
 (ENAI_AUTH_MODE=gateway_only); these tests exist so the verification policy is
@@ -98,6 +98,14 @@ class TestMalformedTokens:
     def test_malformed_rejected(self, bearer_enabled, token):
         with pytest.raises(HTTPException) as exc:
             _authenticate(token)
+        assert exc.value.status_code == 401
+
+    def test_deeply_nested_header_is_a_rejected_token_not_a_crash(self, bearer_enabled):
+        # Parsed before the signature check, so anyone can send it.
+        nested = '{"alg":"HS256","x":' + "[" * 6000 + "]" * 6000 + "}"
+        header = jwt.utils.base64url_encode(nested.encode()).decode()
+        with pytest.raises(HTTPException) as exc:
+            _authenticate(f"{header}.{_b64seg(_claims())}.AAAA")
         assert exc.value.status_code == 401
 
 

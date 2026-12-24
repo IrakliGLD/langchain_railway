@@ -51,9 +51,8 @@ class ProviderInvocationRuntime:
         prompt_cache_options: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if provider == "gemini":
-            # langchain-google-genai accepts timeout in seconds and converts it
-            # to the google-genai HTTP millisecond value internally. The wrapper
-            # also counts the first attempt, so one attempt disables SDK retries.
+            # GeminiChat takes seconds and converts them to the SDK's milliseconds.
+            # The SDK counts the first attempt, so one attempt disables retries.
             kwargs: dict[str, Any] = {
                 "timeout": max(0.001, float(timeout_seconds)),
                 "max_retries": 1,

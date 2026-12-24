@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import threading
 from typing import Any, Callable, List, Literal, Protocol
@@ -201,6 +202,35 @@ def _validate_embedding_dimensions(
     return vectors
 
 
+# OpenAI refuses a longer text, or more tokens than this in one request.
+_OPENAI_TEXT_TOKENS = 8191
+_OPENAI_REQUEST_TOKENS = 300_000
+
+
+def _openai_pieces(texts: List[str]) -> list[tuple[int, int, Any]]:
+    """Split texts that are too long into (text number, tokens at most, input)."""
+    sizes = [len(text.encode()) for text in texts]
+    if max(sizes, default=0) <= _OPENAI_TEXT_TOKENS:
+        # A text never has more tokens than bytes, so none of these needs counting.
+        return list(zip(range(len(texts)), sizes, texts))
+    import tiktoken
+
+    encoding = tiktoken.get_encoding("cl100k_base")
+    pieces = []
+    for number, text in enumerate(texts):
+        tokens = encoding.encode_ordinary(text)
+        for start in range(0, len(tokens), _OPENAI_TEXT_TOKENS):
+            part = tokens[start : start + _OPENAI_TEXT_TOKENS]
+            pieces.append((number, len(part), part))
+    return pieces
+
+
+def _weighted_unit_vector(vectors: List[List[float]], weights: List[int]) -> List[float]:
+    total = [sum(value * weight for value, weight in zip(column, weights)) for column in zip(*vectors)]
+    length = math.sqrt(sum(value * value for value in total))
+    return [value / length for value in total] if length else total
+
+
 class OpenAIEmbeddingProvider:
     """OpenAI-backed embedding provider for 1536-dimensional vectors."""
 
@@ -209,7 +239,7 @@ class OpenAIEmbeddingProvider:
         resolved_model = (model or os.getenv("VECTOR_KNOWLEDGE_EMBEDDING_MODEL", "text-embedding-3-small")).strip()
         if not api_key:
             raise RuntimeError("OPENAI_API_KEY is required for vector embeddings")
-        from langchain_openai import OpenAIEmbeddings
+        from openai import OpenAI
 
         self._expected_dimension = _expected_dimension()
         self._provider_name = "openai"
@@ -220,22 +250,13 @@ class OpenAIEmbeddingProvider:
         )
         self._normalization_version = os.getenv("VECTOR_KNOWLEDGE_NORMALIZATION_VERSION", "v1").strip() or "v1"
         self._corpus_version = os.getenv("VECTOR_KNOWLEDGE_CORPUS_VERSION", "v1").strip() or "v1"
-        client_kwargs = {
-            "model": resolved_model,
-            "api_key": api_key,
-            "max_retries": 0,
-            "request_timeout": _positive_float_env("OPENAI_TIMEOUT_SECONDS", 120.0),
-        }
-        if resolved_model.startswith("text-embedding-3"):
-            client_kwargs["dimensions"] = self._expected_dimension
-        try:
-            self._client = OpenAIEmbeddings(**client_kwargs)
-        except TypeError as exc:
-            if "dimensions" in client_kwargs:
-                raise RuntimeError(
-                    "Configured embedding dimension enforcement is not supported by the installed langchain_openai version"
-                ) from exc
-            raise
+        self._batch_size = _batch_size()
+        self._client = OpenAI(
+            api_key=api_key,
+            base_url=os.getenv("OPENAI_API_BASE") or None,
+            max_retries=0,
+            timeout=_positive_float_env("OPENAI_TIMEOUT_SECONDS", 120.0),
+        )
         _log_provider_identity(
             provider=self._provider_name,
             model=self._model,
@@ -243,6 +264,31 @@ class OpenAIEmbeddingProvider:
             credential_source="OPENAI_API_KEY",
             credential=api_key,
         )
+
+    def _embed(self, texts: List[str], timeout: float) -> List[List[float]]:
+        # Older models return one fixed size and reject the argument.
+        size = {"dimensions": self._expected_dimension} if self._model.startswith("text-embedding-3") else {}
+        pieces = _openai_pieces(texts)
+        vectors: List[List[float]] = []
+        while len(vectors) < len(pieces):
+            batch, tokens = [], 0
+            for _, count, piece in pieces[len(vectors) : len(vectors) + self._batch_size]:
+                if batch and tokens + count > _OPENAI_REQUEST_TOKENS:
+                    break
+                batch.append(piece)
+                tokens += count
+            result = self._client.embeddings.create(model=self._model, input=batch, timeout=timeout, **size)
+            if len(result.data) != len(batch):
+                raise RuntimeError(f"OpenAI returned {len(result.data)} embeddings for {len(batch)} texts")
+            vectors.extend(item.embedding for item in result.data)
+        parts: dict[int, tuple[List[List[float]], List[int]]] = {}
+        for (number, count, _), vector in zip(pieces, vectors):
+            found, weights = parts.setdefault(number, ([], []))
+            found.append(vector)
+            weights.append(count)
+        return [
+            found[0] if len(found) == 1 else _weighted_unit_vector(found, weights) for found, weights in parts.values()
+        ]
 
     def embed_documents(
         self,
@@ -255,7 +301,7 @@ class OpenAIEmbeddingProvider:
         embeddings = _execute_embedding_call(
             "openai",
             "document_embedding",
-            lambda: self._client.embed_documents(list(texts), timeout=timeout),
+            lambda: self._embed(list(texts), timeout),
         )
         return _validate_embedding_dimensions(
             embeddings,
@@ -268,7 +314,7 @@ class OpenAIEmbeddingProvider:
         embedding = _execute_embedding_call(
             "openai",
             "query_embedding",
-            lambda: self._client.embed_query(text, timeout=timeout),
+            lambda: self._embed([text], timeout)[0],
         )
         return _validate_embedding_dimensions(
             [embedding],
