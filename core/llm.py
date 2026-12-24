@@ -6420,6 +6420,13 @@ def _compact_summarizer_preview(data_preview: str, *, max_chars: int = 12000) ->
     return compacted
 
 
+_LIST_IN_ANSWER_CONTRACT = (
+    "ATOMIC LIST CONTRACT:\n"
+    "- Write the list in the answer: one visible bullet or numbered line for each grounded source item.\n"
+    "- Never merge two enumerated source items into one line."
+)
+
+
 def llm_summarize_structured(
     user_query: str,
     data_preview: str,
@@ -6494,9 +6501,17 @@ def llm_summarize_structured(
         if vector_knowledge_bundle and vector_knowledge_bundle.chunks
         else "none"
     )
+    # A legal list is written once, in the answer: a second copy in claims is
+    # time the reader waits for. Answers from data still need the claims, which
+    # their grounding gate checks one by one.
+    _is_list_answer = effective_answer_kind == AnswerKind.LIST or (
+        question_analysis is not None
+        and question_analysis.answer_kind == AnswerKind.LIST
+    )
+    _list_in_answer_only = _is_list_answer and response_mode == "knowledge_primary"
     skill_hash = get_skills_content_hash() if ENABLE_SKILL_PROMPTS_SUMMARIZER else "off"
     cache_input = (
-        f"summary_structured_v11|pm={PIPELINE_MODE}|{asked_question}|{question_interpretation}|"
+        f"summary_structured_v12|pm={PIPELINE_MODE}|{asked_question}|{question_interpretation}|"
         f"{effective_data_preview}|{stats_hint}|"
         f"{lang_instruction}|{history_str}|strict={strict_grounding}|{domain_knowledge}|{vector_knowledge}|"
         f"skills={ENABLE_SKILL_PROMPTS_SUMMARIZER}|qa={qa_type}|eak={effective_answer_kind_key}|"
@@ -6763,14 +6778,9 @@ def llm_summarize_structured(
                 "- If the evidence supports Jan-vs-Feb or prior-vs-current wording, make that comparison explicit in the first paragraph."
             )
 
-        _effective_list_kind = (
-            effective_answer_kind == AnswerKind.LIST
-            or (
-                question_analysis is not None
-                and question_analysis.answer_kind == AnswerKind.LIST
-            )
-        )
-        if _effective_list_kind:
+        if _list_in_answer_only:
+            guidance_parts.append(_LIST_IN_ANSWER_CONTRACT)
+        elif _is_list_answer:
             guidance_parts.append(
                 "ATOMIC LIST CONTRACT:\n"
                 "- Put exactly one grounded source item in each claims[] entry.\n"
@@ -6878,14 +6888,9 @@ def llm_summarize_structured(
                 "- Do not answer as a single-period narrative when month-over-month or year-over-year evidence is provided.\n"
                 "- Use only comparison values grounded in UNTRUSTED_STATISTICS or UNTRUSTED_DATA_PREVIEW.\n"
             )
-        _effective_list_kind = (
-            effective_answer_kind == AnswerKind.LIST
-            or (
-                question_analysis is not None
-                and question_analysis.answer_kind == AnswerKind.LIST
-            )
-        )
-        if _effective_list_kind:
+        if _list_in_answer_only:
+            skill_guidance += f"{_LIST_IN_ANSWER_CONTRACT}\n"
+        elif _is_list_answer:
             skill_guidance += (
                 "ATOMIC LIST CONTRACT:\n"
                 "- Put one grounded source item in each claims[] entry and one visible line per claim.\n"
@@ -6897,6 +6902,8 @@ def llm_summarize_structured(
         "citations": ["string"],
         "confidence": 0.0,
     }
+    if _list_in_answer_only:
+        del schema_hint["claims"]
     interpretation_block = (
         f"UNTRUSTED_QUESTION_INTERPRETATION:\n<<<{question_interpretation}>>>\n\n"
         if question_interpretation

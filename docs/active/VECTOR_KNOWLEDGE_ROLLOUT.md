@@ -39,7 +39,10 @@ does not change the live vector space.
 Other env vars relevant to retrieval:
 
 - `VECTOR_KNOWLEDGE_TOP_K=6` — top-K at retrieval tier FULL.
-- `VECTOR_KNOWLEDGE_MAX_CHARS=9000` — packing cap on the prompt section.
+- `VECTOR_KNOWLEDGE_MAX_CHARS=9000` — packing cap on the prompt section for
+  answers written from data.
+- `VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY=30000` — packing cap for answers
+  written from the legal texts, whatever the question type.
 - `VECTOR_KNOWLEDGE_MIN_SIMILARITY=0.2` — minimum raw cosine similarity.
   Topic and lexical signals only rerank candidates that pass this gate.
 

@@ -1,6 +1,7 @@
 import json
 import os
 
+import pytest
 import sqlalchemy
 
 os.environ.setdefault("SUPABASE_DB_URL", "postgresql://user:pass@localhost/db")
@@ -132,8 +133,46 @@ def test_vector_prompt_allocation_is_route_aware_and_analyzer_driven():
     data_ctx = QueryContext(query="Show the latest price")
 
     assert pipeline._select_vector_prompt_max_chars(regulatory_ctx) == 30000
-    assert pipeline._select_vector_prompt_max_chars(knowledge_ctx) == 24000
+    assert pipeline._select_vector_prompt_max_chars(knowledge_ctx) == 30000
     assert pipeline._select_vector_prompt_max_chars(data_ctx) == 9000
+
+
+@pytest.mark.parametrize(
+    ("query_type", "answer_kind", "path", "conceptual", "expected"),
+    [
+        # Answered from the legal texts: the full space, whatever the type.
+        ("factual_lookup", "scalar", "knowledge", True, 30000),
+        ("comparison", "comparison", "knowledge", False, 30000),
+        ("ambiguous", "knowledge", "knowledge", False, 30000),
+        ("conceptual_definition", "list", "knowledge", True, 30000),
+        # Answered from data: the passages are only background.
+        ("factual_lookup", "scalar", "tool", False, 9000),
+        ("comparison", "comparison", "tool", False, 9000),
+        ("data_explanation", "explanation", "tool", False, 18000),
+    ],
+)
+def test_answers_from_the_legal_texts_get_the_full_space(
+    query_type, answer_kind, path, conceptual, expected
+):
+    """On 2026-12-24 a direct-line question lost points 1 and 2 of Article 98.
+
+    They fit in 30,000 characters and not in 24,000. The space went by question
+    type, so a legal question of another type could get as little as 9,000.
+    """
+    payload = _analysis_payload()
+    payload["classification"]["query_type"] = query_type
+    payload["answer_kind"] = answer_kind
+    payload["routing"]["preferred_path"] = path
+    payload["routing"]["needs_knowledge"] = True
+    ctx = QueryContext(
+        query="Can a consumer receive electricity by a direct line?",
+        question_analysis=QuestionAnalysis.model_validate(payload),
+        question_analysis_source="llm_active",
+    )
+    ctx.is_conceptual = conceptual
+    ctx.vector_knowledge = _vector_bundle()
+
+    assert pipeline._select_vector_prompt_max_chars(ctx) == expected
 
 
 def test_planner_passes_active_vector_prompt(monkeypatch):
@@ -218,6 +257,103 @@ def test_regulatory_list_summary_renders_one_visible_bullet_per_claim(monkeypatc
     # The prose stays: it can carry the scope and exceptions of the list.
     assert text.startswith("Prose that accidentally merges")
     assert out.summary_claims == claims
+
+
+def _summary_request(monkeypatch, *, answer_kind, response_mode, skills=True):
+    """Return what the model is asked for: (list rules and schema, whole prompt)."""
+    captured = {}
+
+    class _NoCache:
+        def get(self, _key):
+            return None
+
+        def set(self, _key, _value):
+            return None
+
+    class _Reply:
+        content = '{"answer":"- one","citations":["external_source_passages"],"confidence":0.9}'
+        response_metadata = {}
+
+    def _capture(_llm, messages, _model_name):
+        captured["prompt"] = messages[1][1]
+        return _Reply()
+
+    monkeypatch.setattr(llm_core, "llm_cache", _NoCache())
+    monkeypatch.setattr(llm_core, "ENABLE_SKILL_PROMPTS_SUMMARIZER", skills)
+    monkeypatch.setattr(llm_core, "get_llm_for_stage", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(llm_core, "_log_usage_for_message", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(llm_core.metrics, "log_llm_call", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(llm_core, "_invoke_with_resilience", _capture)
+    payload = _regulatory_payload()
+    payload["answer_kind"] = answer_kind
+    llm_core.llm_summarize_structured(
+        user_query=payload["canonical_query_en"],
+        data_preview="",
+        stats_hint="conceptual",
+        lang_instruction="Respond in English.",
+        vector_knowledge="EXTERNAL_SOURCE_PASSAGES:\n[1] Market rules",
+        question_analysis=QuestionAnalysis.model_validate(payload),
+        response_mode=response_mode,
+    )
+    schema = captured["prompt"].partition("Respond with JSON exactly matching this schema:\n")[2]
+    return json.loads(schema.splitlines()[0]), captured["prompt"]
+
+
+@pytest.mark.parametrize("skills", [True, False])
+def test_legal_list_is_requested_only_once(monkeypatch, skills):
+    """The model wrote every item twice, in the answer and again in claims.
+
+    In the real runs of 2026-12-24 the second copy was a sixth of the reply, and
+    long lists ran into the request deadline.
+    """
+    schema, prompt = _summary_request(
+        monkeypatch, answer_kind="list", response_mode="knowledge_primary", skills=skills
+    )
+
+    assert set(schema) == {"answer", "citations", "confidence"}
+    assert "ATOMIC LIST CONTRACT" in prompt
+    assert "claims" not in prompt.partition("ATOMIC LIST CONTRACT")[2]
+
+
+@pytest.mark.parametrize(
+    ("answer_kind", "response_mode"),
+    [("list", "data_primary"), ("knowledge", "knowledge_primary")],
+)
+def test_other_answers_still_request_claims(monkeypatch, answer_kind, response_mode):
+    schema, _prompt = _summary_request(
+        monkeypatch, answer_kind=answer_kind, response_mode=response_mode
+    )
+
+    assert "claims" in schema
+
+
+def test_legal_list_items_are_taken_from_the_answer(monkeypatch):
+    payload = _regulatory_payload()
+    payload["answer_kind"] = "list"
+    answer = (
+        "**Temporary registration** (Article 4.1):\n\n"
+        "- an application;\n"
+        "- a registry extract.\n\n"
+        "The sources do not give the general list."
+    )
+    monkeypatch.setattr(summarizer, "get_relevant_domain_knowledge", lambda *_a, **_k: "{}")
+    monkeypatch.setattr(
+        summarizer,
+        "llm_summarize_structured",
+        lambda *_a, **_k: SummaryEnvelope(
+            answer=answer, citations=["external_source_passages"], confidence=0.92
+        ),
+    )
+    ctx = QueryContext(
+        query=payload["raw_query"],
+        question_analysis=QuestionAnalysis.model_validate(payload),
+        question_analysis_source="llm_active",
+    )
+
+    out = summarizer.answer_conceptual(ctx)
+
+    assert out.summary == answer
+    assert out.summary_claims == ["an application;", "a registry extract."]
 
 
 def test_conceptual_summary_compacts_peer_domain_against_active_vector(monkeypatch):

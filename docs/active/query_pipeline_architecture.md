@@ -222,6 +222,12 @@ deterministic data and CLARIFY. The tier is computed by
 query type for LIST). Dense candidates must first pass the raw-cosine threshold, then bounded deterministic
 topic/domain/lexical signals reorder the survivors.
 
+`_select_vector_prompt_max_chars` sets how much of what was found reaches the
+prompt. An answer written from the legal texts (`knowledge_primary`) gets the
+full `VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY` space whatever its question type.
+An answer written from data uses the passages as background and keeps the
+smaller limits.
+
 **True hybrid retrieval (Phase 5, env-gated).** An independent PostgreSQL
 full-text arm queries a weighted `simple`-configuration `tsvector` over section
 title, path, and body, backed by
@@ -334,6 +340,8 @@ A "missing requested evidence" check after Stage 3 can CLARIFY if the analyzer a
 4. **LLM `llm_summarize_structured`** — for `render_style=NARRATIVE` shapes. Receives focus-aware prompts assembled from [`skills/answer-composer/`](../../skills/answer-composer/SKILL.md). Prompt budget reads `SUMMARIZER_PROMPT_BUDGET_MAX_CHARS` (independent of the analyzer budget). Truncation profile selected by `answer_kind`: `_TRUNCATION_PRIORITY_DATA` / `_KNOWLEDGE` / `_EXPLANATION` / `_FORECAST_SCENARIO`; the profile ordering follows three invariants pinned by tests — `UNTRUSTED_CONVERSATION_HISTORY` dropped first in every profile, `UNTRUSTED_EXTERNAL_SOURCE_PASSAGES` preserved last for KNOWLEDGE, `UNTRUSTED_STATISTICS` preserved last for data-grounded profiles (see [`tests/test_vector_retrieval_tier.py`](../../tests/test_vector_retrieval_tier.py)).
 
 A post-hoc provenance gate runs after the summary. It is a no-op for canonical-frame paths (claims list is empty → `gate_passed=True, reason="no_claims"`); for narrative LLM summaries it catches numeric hallucinations and replaces the answer with a `citation_gate_fallback` on coverage failure.
+
+A list answered from the legal texts is written once, in `answer`: the model is not asked for `claims`, and `_enforce_atomic_conceptual_list` takes the items from the answer's own list lines. Lists from data still ask for `claims`, which the provenance gate checks.
 
 **Answer-provenance surface (2026-07-07).** Every `/ask` response carries `chart_metadata.answer_provenance` — a read-only projection of pipeline state built by [`agent/answer_provenance.py`](../../agent/answer_provenance.py): `answer_path` (deterministic_render / specialized_formatter / narrative_llm / conceptual / clarify / guardrail_fallback), `summary_source`, `data_source`, `tool_name`, `used_sql`, `retrieval_tier`, the analyzer's routed `query_type`/`answer_kind`/`confidence`, and the grounding-gate outcome. `guardrail_fallback` explicitly identifies answers replaced by grounding or citation safety gates; these responses carry `grounding_gate.passed=false`. Additive and backward compatible; lets the client express calibrated trust instead of presenting every answer identically.
 
