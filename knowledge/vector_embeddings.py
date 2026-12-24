@@ -485,8 +485,6 @@ def embedding_index_identity(provider: EmbeddingProvider) -> str:
     """Return the stored/query vector-space identity for compatibility filtering."""
 
     identity = embedding_cache_identity(provider)
-    if identity[-1] == _LEGACY_TASK_PROFILE:
-        return _LEGACY_TASK_PROFILE
     digest = hashlib.sha256(
         "\x1f".join(str(value) for value in identity).encode("utf-8")
     ).hexdigest()[:14]

@@ -19,6 +19,7 @@ cross-reference rollout plan.
 from __future__ import annotations
 
 import os
+import time
 
 os.environ.setdefault("SUPABASE_DB_URL", "postgresql://user:pass@localhost/db")
 os.environ.setdefault("ENAI_GATEWAY_SECRET", "test-gateway-key")
@@ -33,6 +34,7 @@ from contracts.vector_knowledge import ChunkReferenceKind
 from knowledge.vector_reference_parser import (
     parse_outgoing_references,
     parse_section_heading,
+    reference_spans,
 )
 
 # ---------------------------------------------------------------------------
@@ -497,3 +499,180 @@ def test_body_article_14_then_self_paragraph_no_duplicate():
         if r.kind == ChunkReferenceKind.self_article and r.sub_number == "5(7)"
     ]
     assert self_5_7 == []
+
+
+# ---------------------------------------------------------------------------
+# Every paragraph that a reference names
+# ---------------------------------------------------------------------------
+
+
+def _cited(text: str) -> list[tuple[str, str | None]]:
+    return [
+        (ref.number, ref.sub_number)
+        for ref in parse_outgoing_references(text)
+        if ref.kind == ChunkReferenceKind.article
+    ]
+
+
+@pytest.mark.parametrize(
+    ("citation", "paragraphs"),
+    [
+        ("31-ე მუხლის მე-2 და მე-4 პუნქტებით", ["2", "4"]),
+        ("87-ე მუხლის მე-5 ან მე-7 პუნქტით", ["5", "7"]),
+        ("21-ე მუხლის პირველი და მე-2 პუნქტებით", ["1", "2"]),
+        ("მე-8 მუხლის მე-5 და 5.1 პუნქტებით", ["5", "5(1)"]),
+        ("მე-13 მუხლის მე-9, მე-10, 10.1, მე-11 და მე-14 პუნქტებით", ["9", "10", "10(1)", "11", "14"]),
+        ("14(9) მუხლის პირველი, 1.1 , 1.2 და 1.4 პუნქტების", ["1", "1(1)", "1(2)", "1(4)"]),
+    ],
+)
+def test_a_list_of_paragraphs_gives_a_reference_to_each(citation, paragraphs):
+    article = citation.split(" ")[0].removeprefix("მე-").removesuffix("-ე")
+
+    assert _cited(f"ამ წესების {citation} გათვალისწინებული.") == [(article, number) for number in paragraphs]
+
+
+@pytest.mark.parametrize("dash", ["-", "–", "−", "—", " − "])
+def test_a_range_of_paragraphs_includes_those_between_its_ends(dash):
+    assert _cited(f"მე-14 მუხლის მე-2{dash}მე-5 პუნქტებით") == [("14", "2"), ("14", "3"), ("14", "4"), ("14", "5")]
+
+
+def test_a_range_that_ends_with_an_inserted_paragraph_gives_both_ends():
+    """What was inserted between them cannot be told from the reference."""
+    assert _cited("მე-12 მუხლის პირველი-1¹, მე-3-მე-4 და მე-6 პუნქტებით") == [
+        ("12", "1"), ("12", "1(1)"), ("12", "3"), ("12", "4"), ("12", "6"),
+    ]
+
+
+@pytest.mark.parametrize("written", ["7.1", "7(1)", "7^1", "7¹", "მე-7.1", "7.1-ე"])
+def test_an_inserted_paragraph_has_one_number_however_it_is_written(written):
+    assert _cited(f"ამ წესების მე-3 მუხლის {written} პუნქტით განსაზღვრული") == [("3", "7(1)")]
+
+
+def test_a_range_into_inserted_paragraphs_does_not_invent_others():
+    """4 and 5 come after 3(6)."""
+    assert _cited("მე-5 მუხლის მე-3-3(6) პუნქტებით") == [("5", "3"), ("5", "3(6)")]
+
+
+def test_a_range_of_inserted_paragraphs_includes_those_between_its_ends():
+    assert _cited("მე-3 მუხლის 7.1-7.4 პუნქტებით") == [("3", "7(1)"), ("3", "7(2)"), ("3", "7(3)"), ("3", "7(4)")]
+
+
+def test_the_first_paragraph_is_found_in_the_dative():
+    assert _cited("14.12 მუხლის პირველ პუნქტში მითითებული") == [("14.12", "1")]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [("Article 14, paragraph 7.1 applies", "7(1)"), ("статьёй 14, пункт 7(1) закона", "7(1)")],
+)
+def test_an_inserted_paragraph_is_not_cut_to_its_neighbour_in_other_languages(text, expected):
+    assert _cited(text) == [("14", expected)]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # Points are lettered. They are not paragraphs.
+        ("მე-17 მუხლის „ბ.ა“ ან „ბ.ბ“ ქვეპუნქტებით", [("17", None)]),
+        # An ordinal is never written as a bare number. Here a superscript was lost.
+        ("29-ე მუხლის 11 პუნქტით", [("29", None)]),
+        # The number belongs to the next article.
+        ("მე-14 მუხლის, მე-15 მუხლის მე-3 პუნქტით", [("14", None), ("15", "3")]),
+        ("24-ე მუხლის მე-2 პუნქტით და 30-ე მუხლის მე-4 პუნქტით", [("24", "2"), ("30", "4")]),
+    ],
+)
+def test_a_number_that_is_not_the_articles_paragraph_is_left_out(text, expected):
+    assert _cited(text) == expected
+
+
+def test_paragraphs_of_a_cited_article_are_not_taken_for_paragraphs_of_this_one():
+    refs = parse_outgoing_references("მე-14 მუხლის მე-2 და 5(7) პუნქტებით")
+
+    assert [ref for ref in refs if ref.kind == ChunkReferenceKind.self_article] == []
+
+
+def test_the_span_of_a_reference_covers_its_whole_list():
+    """The chunker does not cut inside a span."""
+    citation = "მე-13 მუხლის მე-9, 10.1 და მე-14 პუნქტებით"
+    text = f"ამ წესების {citation} გათვალისწინებული."
+
+    start = text.index(citation)
+    assert (start, start + len(citation)) in reference_spans(text)
+
+
+# ---------------------------------------------------------------------------
+# Every article that a reference names
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("citation", "articles"),
+    [
+        ("57-ე, 58-ე, 65-ე და 66-ე მუხლების", ["57", "58", "65", "66"]),
+        ("მე-60 და 68-ე მუხლების", ["60", "68"]),
+        ("58-ე, 66-ე ან 79-ე მუხლის", ["58", "66", "79"]),
+        ("14.3 და 14.4 მუხლებით", ["14.3", "14.4"]),
+        ("14.2-ე და 14.3-ე მუხლებით", ["14.2", "14.3"]),
+        ("მე-14 და 14(9) მუხლებით", ["14", "14(9)"]),
+        ("მე-11-მე-13 მუხლებით", ["11", "12", "13"]),
+        ("მე-11 − მე-13 მუხლების", ["11", "12", "13"]),
+        ("14.12-14.15 მუხლებით", ["14.12", "14.13", "14.14", "14.15"]),
+        ("მე-6, მე-8, მე-10-მე-11 მუხლებით", ["6", "8", "10", "11"]),
+    ],
+)
+def test_a_list_of_articles_gives_a_reference_to_each(citation, articles):
+    assert _cited(f"ამ კანონის {citation} შესაბამისად") == [(number, None) for number in articles]
+
+
+def test_a_paragraph_after_a_list_of_articles_belongs_to_the_last():
+    assert _cited("ამ წესების 9.1 და 29-ე მუხლის პირველი პუნქტით") == [("9.1", None), ("29", "1")]
+
+
+@pytest.mark.parametrize("before", ["ამ მუხლის", "30-ე მუხლის"])
+def test_a_paragraph_of_one_article_is_not_taken_for_the_next_article(before):
+    """``ამ მუხლის მე-2, მე-3 და 14-ე მუხლის მე-5 პუნქტებით``: 2 and 3 are paragraphs."""
+    cited = _cited(f"{before} მე-2, მე-3 და 14-ე მუხლის მე-5 პუნქტებით")
+
+    assert [ref for ref in cited if ref[0] != "30"] == [("14", "5")]
+
+
+def test_a_list_of_articles_of_another_code_stays_ignored():
+    assert _cited("სამოქალაქო კოდექსის 57-ე, 58-ე და 59-ე მუხლების შესაბამისად") == []
+
+
+def test_bare_numbers_are_not_articles():
+    """``36¹ და 36²`` that lost its superscripts."""
+    assert _cited("ამ წესების 361 და 362 მუხლებით განსაზღვრული") == []
+
+
+@pytest.mark.parametrize("written", ["15¹", "15^1", "15(1)"])
+def test_an_inserted_article_has_one_number_in_its_heading_and_where_it_is_cited(written):
+    heading = parse_section_heading(f"მუხლი {written}. საჯარო მომსახურება")
+
+    assert (heading.section_kind, heading.article_number) == ("article", "15(1)")
+    assert _cited(f"ამ კონცეფციის {written} მუხლის მე-2 პუნქტით") == [("15(1)", "2")]
+
+
+def test_references_come_in_the_order_of_the_text():
+    """The resolver follows only the first few."""
+    assert _cited("14.7 მუხლით, მე-9 მუხლით და 24-ე მუხლით") == [("14.7", None), ("9", None), ("24", None)]
+
+
+def test_the_span_of_a_reference_covers_its_list_of_articles():
+    citation = "57-ე, 58-ე და 14.7 მუხლების"
+    text = f"ამ კანონის {citation} შესაბამისად."
+
+    start = text.index(citation)
+    assert (start, start + len(citation)) in reference_spans(text)
+
+
+@pytest.mark.parametrize("item", ["12.5, ", "12.5-13.7, ", "მე-5, "])
+def test_a_long_run_of_numbers_is_read_once(item):
+    """A table of prices looks like a list of articles until its end. Trying the
+    list again from each number took over 10 seconds here. Once takes under 0.1."""
+    started = time.perf_counter()
+
+    assert reference_spans(item * 4000) == []
+    assert parse_outgoing_references(item * 4000) == []
+
+    assert time.perf_counter() - started < 3
