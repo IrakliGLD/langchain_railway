@@ -2594,6 +2594,63 @@ def test_pack_still_adds_a_reference_when_a_part_of_a_paragraph_does_not_fit(mon
     assert packed.truncated and packed.dropped_expansion_count == 1
 
 
+def test_a_chunk_that_begins_with_the_last_item_of_a_list_brings_the_list():
+    """The item is also at the end of the chunk before, but the list starts further up."""
+    stored = _article(
+        "3",
+        "**პუნქტი 3.** წესი.",
+        "**პუნქტი 4.** დოკუმენტებია:\nა) განაცხადი;",
+        "ა) განაცხადი;\nბ) ამონაწერი;",
+        "ბ) ამონაწერი;\nგ) ცნობა.",
+        "გ) ცნობა.\n\n**პუნქტი 5.** წესი.",
+    )
+
+    assert _rest_of_paragraph([stored[4]], stored) == ["3/1", "3/2", "3/3"]
+
+
+def _list_around_its_middle(monkeypatch):
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
+    found, after, later = _article(
+        "3",
+        "**პუნქტი 4.** დოკუმენტებია:\nა) განაცხადი;",
+        "**პუნქტი 4.** დოკუმენტებია:\nა) განაცხადი;\nბ) ამონაწერი;",
+        "ბ) ამონაწერი;\nგ) ცნობა.",
+    )
+    return _bundle([found]), after, later
+
+
+def test_an_added_passage_leaves_out_what_the_one_before_it_says(monkeypatch):
+    bundle, after, later = _list_around_its_middle(monkeypatch)
+    bundle.paragraph_chunks = [after, later]
+
+    packed = pack_vector_knowledge_for_prompt(bundle, max_chars=5000)
+
+    for line in ("**პუნქტი 4.** დოკუმენტებია:", "ა) განაცხადი;", "ბ) ამონაწერი;", "გ) ცნობა."):
+        assert packed.prompt.count(line) == 1
+    assert packed.headers[1].endswith("| adjacent | continues [1]")
+    assert packed.headers[2].endswith("| adjacent | continues [2]")
+
+
+def test_an_added_passage_is_whole_when_the_one_before_it_is_not_in_the_prompt(monkeypatch):
+    bundle, _, later = _list_around_its_middle(monkeypatch)
+    bundle.paragraph_chunks = [later]
+
+    packed = pack_vector_knowledge_for_prompt(bundle, max_chars=5000)
+
+    assert "ბ) ამონაწერი;\nგ) ცნობა." in packed.prompt
+    assert "continues" not in packed.prompt
+
+
+def test_a_found_passage_is_always_whole(monkeypatch):
+    bundle, after, _ = _list_around_its_middle(monkeypatch)
+    both = _bundle([*bundle.chunks, after])
+
+    packed = pack_vector_knowledge_for_prompt(both, max_chars=5000)
+
+    assert packed.prompt.count("ა) განაცხადი;") == 2
+    assert "continues" not in packed.prompt
+
+
 def test_pack_never_repeats_a_chunk(monkeypatch):
     monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
     monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")

@@ -195,7 +195,7 @@ references (tagged | referenced)
 adjacency (tagged | adjacent)
 ```
 
-Either expansion list is independently env-gated. Setting only references to `on` (with adjacency `off`) packs references but no adjacency, and vice versa. A chunk that is in more than one list is packed once.
+Either expansion list is independently env-gated. Setting only references to `on` (with adjacency `off`) packs references but no adjacency, and vice versa. A chunk that is in more than one list is packed once. When the chunk before it is in the prompt already, an expansion chunk leaves out the lines that repeat its end and is tagged `| continues [N]`; the space goes to other passages. Primary chunks are always packed whole.
 
 **Expansion budgets** (in `knowledge/vector_retrieval.py`):
 

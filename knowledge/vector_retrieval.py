@@ -996,7 +996,7 @@ def _rest_of_paragraphs(found: VectorChunkRecord, article: dict[int, VectorChunk
     than ``WHOLE_PARAGRAPH_LIMIT`` chunks gives nothing.
     """
 
-    def continues(before: VectorChunkRecord, chunk: VectorChunkRecord) -> bool:
+    def adds(chunk: VectorChunkRecord, before: VectorChunkRecord) -> bool:
         # A chunk repeats the end of the one before it. That is nothing new.
         opening = _opening(chunk)
         return bool(opening) and not before.text_content.strip().endswith(opening)
@@ -1005,7 +1005,8 @@ def _rest_of_paragraphs(found: VectorChunkRecord, article: dict[int, VectorChunk
     chunk = found
     while len(earlier) < WHOLE_PARAGRAPH_LIMIT:
         before = article.get(chunk.chunk_index - 1)
-        if before is None or not continues(before, chunk):
+        # Also when it is only the last item of a list: the rest is further up.
+        if before is None or not _opening(chunk):
             break
         earlier.insert(0, before)
         chunk = before
@@ -1021,7 +1022,7 @@ def _rest_of_paragraphs(found: VectorChunkRecord, article: dict[int, VectorChunk
             break
         starts = _paragraph_starts(after)
         repeats_the_start = paragraph is not None and starts[:1] == [paragraph]
-        if not repeats_the_start and not continues(chunk, after):
+        if not repeats_the_start and not adds(after, chunk):
             break
         later.append(after)
         chunk = after
@@ -1350,6 +1351,16 @@ def _sort_references_by_parent_score(
     return [ref for _, _, ref in scored]
 
 
+def _without_repeat(chunk: VectorChunkRecord, before: VectorChunkRecord) -> str:
+    """The text of ``chunk`` without the lines at its start that end ``before``."""
+    text, said = chunk.text_content.strip(), before.text_content.strip()
+    new_from = 0
+    for line_break in re.finditer(r"\n+", text):
+        if said.endswith(text[: line_break.start()].rstrip()):
+            new_from = line_break.end()
+    return text[new_from:]
+
+
 def pack_vector_knowledge_for_prompt(
     bundle: Optional[VectorKnowledgeBundle],
     *,
@@ -1381,6 +1392,10 @@ def pack_vector_knowledge_for_prompt(
     Either expansion list is independently env-gated; either can be
     "off" while the other is "on". Both gated off → byte-identical to
     the pre-A.3/B.4 packer. A chunk in more than one list is packed once.
+
+    Chunks repeat the end of the one before them, more than a fifth of the
+    legal texts. When that one is in the prompt already, an expansion chunk
+    leaves the repeat out and says which passage it continues.
     """
 
     if bundle is None or bundle.unavailable or not bundle.chunks:
@@ -1390,6 +1405,7 @@ def pack_vector_knowledge_for_prompt(
     total_chars = len(parts[0])
     headers: list[str] = []
     packed_ids: set[str] = set()
+    packed_places: dict[tuple[str, int], tuple[int, VectorChunkRecord]] = {}
     truncated = False
     dropped_primary = 0
     dropped_expansion = 0
@@ -1403,6 +1419,7 @@ def pack_vector_knowledge_for_prompt(
             dropped_primary = len(bundle.chunks) - len(headers)
             break
         packed_ids.add(chunk.id)
+        packed_places[(chunk.document_id, chunk.chunk_index)] = (next_index, chunk)
         parts.append(entry)
         headers.append(header)
         total_chars += len(entry) + 2
@@ -1420,12 +1437,19 @@ def pack_vector_knowledge_for_prompt(
                 continue
             header = _format_chunk_header(chunk, index=next_index, tag=tag)
             body = chunk.text_content.strip()
+            before = packed_places.get((chunk.document_id, chunk.chunk_index - 1))
+            if before is not None:
+                new_text = _without_repeat(chunk, before[1])
+                if new_text != body:
+                    header += f" | continues [{before[0]}]"
+                    body = new_text
             entry = f"{header}\n{body}"
             if total_chars + len(entry) + 2 > max_chars:
                 truncated = True
                 dropped_expansion += 1
                 continue
             packed_ids.add(chunk.id)
+            packed_places[(chunk.document_id, chunk.chunk_index)] = (next_index, chunk)
             parts.append(entry)
             headers.append(header)
             total_chars += len(entry) + 2
