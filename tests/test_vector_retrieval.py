@@ -2113,6 +2113,193 @@ def test_resolve_reference_chunks_swallows_store_errors():
     assert resolve_reference_chunks(bundle, store=_ExplodingStore()) == []
 
 
+def _article(number: str, *texts: str, first_index: int = 100) -> list[VectorChunkRecord]:
+    """The chunks of one article in reading order, with ids ``14/0``, ``14/1``, ..."""
+    return [
+        VectorChunkRecord(
+            id=f"{number}/{position}",
+            document_id="doc-A",
+            document_title="Doc",
+            chunk_index=first_index + position,
+            section_title=f"მუხლი {number}",
+            article_number=number,
+            section_kind="article",
+            text_content=text,
+        )
+        for position, text in enumerate(texts)
+    ]
+
+
+def _cites(article: str, paragraph: str | None = None) -> ChunkReference:
+    return ChunkReference(
+        kind=ChunkReferenceKind.article,
+        number=article,
+        sub_kind="paragraph" if paragraph else None,
+        sub_number=paragraph,
+    )
+
+
+def _resolved_ids(primaries: list[VectorChunkRecord], stored: list[VectorChunkRecord]) -> list[str]:
+    store = _ReferenceAwareFakeStore(response=stored)
+    return [chunk.id for chunk in resolve_reference_chunks(_bundle(primaries), store=store)]
+
+
+_FIVE_PARAGRAPHS = [f"**პუნქტი {number}.** წესი {number}." for number in range(1, 6)]
+
+
+def test_reference_chunks_of_an_article_come_in_reading_order():
+    """The database returns rows in any order."""
+    stored = _article("14", *_FIVE_PARAGRAPHS[:3])
+
+    ids = _resolved_ids([_primary_with_refs(chunk_id="p", refs=[_cites("14")])], stored[::-1])
+
+    assert ids == ["14/0", "14/1", "14/2"]
+
+
+def test_the_cited_paragraph_comes_before_the_rest_of_its_article():
+    stored = _article("14", *_FIVE_PARAGRAPHS)
+
+    ids = _resolved_ids([_primary_with_refs(chunk_id="p", refs=[_cites("14", "4")])], stored)
+
+    assert ids == ["14/3", "14/0", "14/1"]
+
+
+@pytest.mark.parametrize("inserted", ["7.1", "7(1)", "7^1", "7¹"])
+@pytest.mark.parametrize("cited, first", [("7", "14/1"), ("7(1)", "14/2"), ("71", "14/3")])
+def test_an_inserted_paragraph_is_not_taken_for_its_neighbour(inserted, cited, first):
+    """The documents write the paragraph inserted after the 7th in four ways."""
+    stored = _article(
+        "14", "**პუნქტი 1.** ა.", "**პუნქტი 7.** ბ.", f"**პუნქტი {inserted}.** გ.", "**პუნქტი 71.** დ."
+    )
+
+    ids = _resolved_ids([_primary_with_refs(chunk_id="p", refs=[_cites("14", cited)])], stored)
+
+    assert ids[0] == first
+
+
+def test_the_rest_of_a_long_cited_paragraph_follows_its_start():
+    stored = _article(
+        "14",
+        "**პუნქტი 1.** წესი.",
+        "**პუნქტი 2.** ჩამონათვალი:\n\nა) პირველი;",
+        "ბ) მეორე;",
+        "გ) მესამე.\n\n**პუნქტი 3.** წესი.",
+        "**პუნქტი 4.** წესი.",
+    )
+
+    ids = _resolved_ids([_primary_with_refs(chunk_id="p", refs=[_cites("14", "2")])], stored)
+
+    assert ids == ["14/1", "14/2", "14/3"]
+
+
+def test_text_repeated_from_the_chunk_before_does_not_count_as_the_cited_paragraph():
+    """A chunk repeats the end of the one before it. Here ``14/2`` has all of
+    paragraph 2 that ``14/1`` has and more, and ``14/3`` has nothing new of it."""
+    stored = _article(
+        "14",
+        "**პუნქტი 1.** წესი.",
+        "დანართი.\n\n**პუნქტი 2.** ჩამონათვალი:",
+        "**პუნქტი 2.** ჩამონათვალი:\n\nა) პირველი;\n\nბ) მეორე.",
+        "ბ) მეორე.\n\n**პუნქტი 3.** წესი.",
+    )
+
+    ids = _resolved_ids([_primary_with_refs(chunk_id="p", refs=[_cites("14", "2")])], stored)
+
+    assert ids == ["14/2", "14/0", "14/1"]
+
+
+def test_the_rest_of_a_cited_paragraph_comes_first_when_its_start_was_matched_directly():
+    stored = _article(
+        "14", "**პუნქტი 1.** წესი.", "**პუნქტი 2.** ჩამონათვალი:", "ა) პირველი.", "**პუნქტი 3.** წესი."
+    )
+    citing = _primary_with_refs(chunk_id="p", refs=[_cites("14", "2")])
+
+    ids = _resolved_ids([citing, stored[1]], stored)
+
+    assert ids == ["14/2", "14/0", "14/3"]
+
+
+def test_every_reference_to_an_article_counts_for_its_order():
+    """A reference to an article that is already collected costs no lookup, so
+    the budget must not hide the paragraph it names."""
+    from knowledge.vector_retrieval import REFERENCE_EXPANSION_PER_CHUNK_BUDGET
+
+    others = [_cites(str(number)) for number in range(20, 20 + REFERENCE_EXPANSION_PER_CHUNK_BUDGET)]
+    first = _primary_with_refs(chunk_id="p-1", chunk_index=1, refs=[_cites("14"), *others, _cites("14", "4")])
+    second = _primary_with_refs(chunk_id="p-2", chunk_index=2, refs=[_cites("14", "3")])
+
+    ids = _resolved_ids([first, second], _article("14", *_FIVE_PARAGRAPHS))
+
+    assert ids == ["14/3", "14/2", "14/0"]
+
+
+def test_a_list_of_articles_does_not_use_up_the_lookups_of_a_cited_paragraph():
+    from knowledge.vector_retrieval import REFERENCE_EXPANSION_PER_CHUNK_BUDGET
+
+    listed = [_cites(str(number)) for number in range(20, 20 + REFERENCE_EXPANSION_PER_CHUNK_BUDGET)]
+    citing = _primary_with_refs(chunk_id="p", refs=[*listed, _cites("14", "4")])
+
+    assert _resolved_ids([citing], _article("14", *_FIVE_PARAGRAPHS))[:1] == ["14/3"]
+
+
+def test_each_cited_paragraph_starts_before_any_of_them_continues():
+    stored = _article(
+        "14", "**პუნქტი 1.** ჩამონათვალი:", "ა) პირველი;", "ბ) მეორე.", "**პუნქტი 2.** წესი."
+    )
+    citing = _primary_with_refs(chunk_id="p", refs=[_cites("14", "1"), _cites("14", "2")])
+
+    assert _resolved_ids([citing], stored) == ["14/0", "14/3", "14/1"]
+
+
+def test_an_article_without_the_cited_paragraph_is_read_from_its_start():
+    stored = _article("14", *_FIVE_PARAGRAPHS)
+
+    ids = _resolved_ids([_primary_with_refs(chunk_id="p", refs=[_cites("14", "99")])], stored)
+
+    assert ids == ["14/0", "14/1", "14/2"]
+
+
+def test_a_long_article_does_not_reduce_what_another_article_gives():
+    long_article = _article("3", *(f"**პუნქტი {number}.** წესი." for number in range(1, 63)))
+    short_article = _article("14", *_FIVE_PARAGRAPHS[:2], first_index=200)
+    citing = _primary_with_refs(chunk_id="p", refs=[_cites("3", "50"), _cites("14")])
+
+    ids = _resolved_ids([citing], long_article + short_article)
+
+    assert ids == ["3/49", "3/0", "3/1", "14/0", "14/1"]
+
+
+def test_reference_order_follows_what_the_chunker_cuts_and_repeats():
+    from knowledge.vector_chunking import ChunkingConfig, chunk_markdown_text
+
+    document = """## მუხლი 14. საჯაროობა
+
+**პუნქტი 1.** ამ მუხლის წესი ვრცელდება ყველა საწარმოზე და ყველა მომხმარებელზე.
+
+**პუნქტი 2.** საწარმო აქვეყნებს:
+
+ა) ტარიფს;
+
+ბ) ხელშეკრულების ნიმუშს და მის დანართებს;
+
+გ) წლიურ ანგარიშს აუდიტის დასკვნასთან ერთად.
+
+**პუნქტი 3.** ანგარიში საჯაროა.
+"""
+    chunked = chunk_markdown_text(document, config=ChunkingConfig(target_tokens=18, overlap_tokens=5))
+    stored = _article("14", *(chunk.text_content for chunk in chunked))
+    store = _ReferenceAwareFakeStore(response=stored[::-1])
+    citing = _primary_with_refs(chunk_id="p", refs=[_cites("14", "2")])
+
+    resolved = resolve_reference_chunks(_bundle([citing]), store=store)
+
+    assert [chunk.text_content for chunk in resolved] == [
+        "**პუნქტი 2.** საწარმო აქვეყნებს:\n\nა) ტარიფს;\n\nბ) ხელშეკრულების ნიმუშს და მის დანართებს;",
+        "ბ) ხელშეკრულების ნიმუშს და მის დანართებს;\n\nგ) წლიურ ანგარიშს აუდიტის დასკვნასთან ერთად.",
+        "**პუნქტი 1.** ამ მუხლის წესი ვრცელდება ყველა საწარმოზე და ყველა მომხმარებელზე.",
+    ]
+
+
 def test_reference_mode_off_keeps_bundle_field_empty(monkeypatch):
     """Default ``off`` mode: ``bundle.reference_chunks`` stays empty even
     when top-K chunks carry ``outgoing_refs``. The safe-rollback invariant
@@ -2427,6 +2614,27 @@ def test_pack_b4_orders_references_by_citing_parent_score(monkeypatch):
     assert len(referenced_headers) == 2
     assert "CitedByHigh" in referenced_headers[0]
     assert "CitedByLow" in referenced_headers[1]
+
+
+def test_pack_puts_the_cited_part_of_every_article_before_the_rest_of_any(monkeypatch):
+    """The space left after the primary chunks holds about three chunks, so
+    whole articles one after another would leave the later ones out."""
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    high = _primary_with_refs(chunk_id="p-1", chunk_index=1, refs=[_cites("14", "2"), _cites("30")], similarity=0.9)
+    low = _primary_with_refs(chunk_id="p-2", chunk_index=2, refs=[_cites("50")], similarity=0.5)
+    references = [
+        *_article("14", "cited in 14", "rest of 14", "more of 14"),
+        *_article("30", "start of 30", "rest of 30"),
+        *_article("50", "start of 50"),
+    ]
+
+    packed = pack_vector_knowledge_for_prompt(_bundle_with_references([high, low], references))
+
+    # Each entry is a header line and then the text of the chunk.
+    bodies = [entry.partition("\n")[2] for entry in packed.prompt.split("\n\n")]
+    assert bodies[-6:] == [
+        "cited in 14", "start of 30", "start of 50", "rest of 14", "rest of 30", "more of 14"
+    ]
 
 
 def test_pack_b4_a3_independent_envs_can_flip_separately(monkeypatch):

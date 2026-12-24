@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
@@ -28,6 +28,7 @@ from contracts.vector_knowledge import (
     VectorRetrievalOutcome,
     VectorRetrievalTier,
 )
+from knowledge.vector_reference_parser import PARAGRAPH_NUMBER, canonical_paragraph_number
 from utils.provider_attempts import extract_failure_reason
 
 if TYPE_CHECKING:
@@ -911,6 +912,49 @@ def resolve_adjacent_chunks(
 # once production data is in.
 REFERENCE_EXPANSION_PER_CHUNK_BUDGET = 3
 REFERENCE_EXPANSION_TOTAL_BUDGET = 10
+# Six primary chunks leave room for about three more in the prompt. A longer
+# article gives no more than that: the packer tries every chunk it is given, so
+# the rest would get in for being short, not for being cited.
+REFERENCE_EXPANSION_PER_ARTICLE_LIMIT = 3
+
+# The line that starts a paragraph: ``**პუნქტი 7.** ...``.
+_PARAGRAPH_START_RE = re.compile(rf"^[^\w\n]*პუნქტი\s+({PARAGRAPH_NUMBER})", re.MULTILINE)
+
+
+def _cited_part_first(chunks: list[VectorChunkRecord], paragraphs: list[str]) -> list[VectorChunkRecord]:
+    """Order the chunks of one article, given all of them in reading order.
+
+    First where each cited paragraph starts, then the rest of those paragraphs,
+    then the article from its beginning.
+    """
+    starting: list[list[str]] = []  # paragraphs that start in each chunk
+    continuing: list[str | None] = []  # the one it carries on from the chunk before
+    last_paragraph = None
+    text_before = ""
+    for chunk in chunks:
+        text = chunk.text_content
+        starts = list(_PARAGRAPH_START_RE.finditer(text))
+        opening = (text[: starts[0].start()] if starts else text).strip()
+        # A chunk repeats the end of the one before it. That is not more of the paragraph.
+        continuing.append(None if text_before.endswith(opening) else last_paragraph)
+        starting.append([canonical_paragraph_number(start.group(1)) for start in starts])
+        if starts:
+            last_paragraph = starting[-1][-1]
+        text_before = text
+
+    first: list[int] = []
+    rest: list[int] = []
+    for paragraph in map(canonical_paragraph_number, paragraphs):
+        holding = [index for index, found in enumerate(starting) if paragraph in found]
+        if not holding:
+            continue
+        # When the start is repeated, the later chunk has more of the paragraph.
+        index = holding[-1]
+        first.append(index)
+        while index + 1 < len(chunks) and continuing[index + 1] == paragraph:
+            index += 1
+            rest.append(index)
+    return [chunks[index] for index in dict.fromkeys([*first, *rest, *range(len(chunks))])]
 
 
 def resolve_reference_chunks(
@@ -938,6 +982,9 @@ def resolve_reference_chunks(
     - Deduplicate ``(document_id, article_number)`` pairs across the
       input set so multiple primaries that cite the same article only
       trigger one DB hit.
+    - Return the articles in the order they were cited, each with its
+      cited paragraphs first and no more than
+      ``REFERENCE_EXPANSION_PER_ARTICLE_LIMIT`` chunks.
     - Swallow store errors with a warning so the main retrieval path
       stays usable even if the expander breaks.
     """
@@ -953,22 +1000,18 @@ def resolve_reference_chunks(
             continue
         seen_chunks.add((doc_id, int(chunk.chunk_index or 0)))
 
-    pairs: list[tuple[str, str]] = []
-    seen_pairs: set[tuple[str, str]] = set()
+    # Each cited article, with the paragraphs that the references to it name.
+    cited: dict[tuple[str, str], list[str]] = {}
     # Walk chunks in their retrieval order so per-chunk budgets apply
     # to the highest-scoring chunks first.
     for chunk in bundle.chunks:
-        if len(pairs) >= REFERENCE_EXPANSION_TOTAL_BUDGET:
-            break
         doc_id = str(chunk.document_id or "").strip()
         if not doc_id:
             continue
         per_chunk_count = 0
-        for ref in chunk.outgoing_refs or []:
-            if per_chunk_count >= REFERENCE_EXPANSION_PER_CHUNK_BUDGET:
-                break
-            if len(pairs) >= REFERENCE_EXPANSION_TOTAL_BUDGET:
-                break
+        # A reference that names a paragraph is more precise than one of a list
+        # of articles, so it gets a lookup first.
+        for ref in sorted(chunk.outgoing_refs or [], key=lambda ref: not ref.sub_number):
             # Skip self-article — would loop the chunk back to itself.
             # Skip chapter for now — handled separately in Phase B.5
             # once the chapter-resolver SQL lands.
@@ -979,13 +1022,19 @@ def resolve_reference_chunks(
             if not number:
                 continue
             key = (doc_id, number)
-            if key in seen_pairs:
-                continue
-            seen_pairs.add(key)
-            pairs.append(key)
-            per_chunk_count += 1
+            if key not in cited:
+                # Only a new article costs a lookup.
+                if (
+                    per_chunk_count >= REFERENCE_EXPANSION_PER_CHUNK_BUDGET
+                    or len(cited) >= REFERENCE_EXPANSION_TOTAL_BUDGET
+                ):
+                    continue
+                cited[key] = []
+                per_chunk_count += 1
+            if ref.sub_number:
+                cited[key].append(ref.sub_number)
 
-    if not pairs:
+    if not cited:
         return []
 
     if store is None:
@@ -993,24 +1042,31 @@ def resolve_reference_chunks(
 
         store = KnowledgeVectorStore()
     try:
-        resolved = store.fetch_chunks_by_article(pairs)
+        resolved = store.fetch_chunks_by_article(list(cited))
     except Exception as exc:
         log.warning(
             "Reference expansion failed; continuing without it: %s", exc
         )
         return []
 
+    articles: dict[tuple[str, str], list[VectorChunkRecord]] = defaultdict(list)
+    # The database returns the rows in any order.
+    for chunk in sorted(resolved, key=lambda chunk: int(chunk.chunk_index or 0)):
+        articles[(str(chunk.document_id or "").strip(), str(chunk.article_number or "").strip())].append(chunk)
+
     # Drop chunks that are already in the primary bundle — adjacency
     # and reference expansion can legitimately collide with the top-K
     # set when the same article was directly matched and also cited.
-    filtered: list = []
-    for chunk in resolved:
-        doc_id = str(chunk.document_id or "").strip()
-        key = (doc_id, int(chunk.chunk_index or 0))
-        if key in seen_chunks:
-            continue
-        filtered.append(chunk)
-    return filtered
+    # They go after the ordering, which needs the whole article.
+    references: list[VectorChunkRecord] = []
+    for key, paragraphs in cited.items():
+        unseen = [
+            chunk
+            for chunk in _cited_part_first(articles[key], paragraphs)
+            if (key[0], int(chunk.chunk_index or 0)) not in seen_chunks
+        ]
+        references.extend(unseen[:REFERENCE_EXPANSION_PER_ARTICLE_LIMIT])
+    return references
 
 
 def _format_chunk_header(
@@ -1078,9 +1134,12 @@ def _sort_references_by_parent_score(
     primary_chunks: list,
     reference_chunks: list,
 ) -> list:
-    """Order reference chunks by the similarity score of the primary chunk
-    that cited them, descending.  Same rationale as adjacency: when the
-    pack budget is tight the highest-priority reference packs first.
+    """Let the cited articles take turns, each time in descending order of the
+    similarity score of the primary chunk that cited them.
+
+    The resolver puts the cited part of an article first.  Taking turns packs
+    that part of every article before the rest of any, so that when the pack
+    budget is tight one article does not use it all.
 
     A reference chunk is considered the target of any primary chunk in
     the same document whose ``outgoing_refs`` includes an article
@@ -1090,6 +1149,7 @@ def _sort_references_by_parent_score(
     if not reference_chunks:
         return []
     scored = []
+    turns: Counter[tuple[str, str]] = Counter()
     for ref_chunk in reference_chunks:
         best_score = 0.0
         ref_article = str(ref_chunk.article_number or "").strip()
@@ -1108,9 +1168,11 @@ def _sort_references_by_parent_score(
                 if score > best_score:
                     best_score = score
                 break
-        scored.append((best_score, ref_chunk))
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [ref for _, ref in scored]
+        article = (ref_chunk.document_id, ref_article)
+        scored.append((turns[article], -best_score, ref_chunk))
+        turns[article] += 1
+    scored.sort(key=lambda item: item[:2])
+    return [ref for _, _, ref in scored]
 
 
 def pack_vector_knowledge_for_prompt(

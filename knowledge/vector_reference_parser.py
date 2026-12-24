@@ -22,8 +22,11 @@ Patterns covered (Georgian unless noted):
 - Suffix-ordinal: ``N-ე მუხლი[case-suffix]`` (e.g. ``24-ე მუხლის``)
 - Prefix-ordinal: ``მე-N მუხლი[case-suffix]`` (e.g. ``მე-14 მუხლის``)
 - Decimal article: ``N.M მუხლი`` / ``N.M.K მუხლი`` (e.g. ``14.7 მუხლი``)
-- Compound article+paragraph: any article form followed by a paragraph
-  reference (ordinal-word, ``მე-N``, or ``N-ე``)
+- Lists and ranges of articles: ``57-ე, 58-ე და 66-ე მუხლების``. Each article
+  gives a reference, also those inside a range.
+- Compound article+paragraph: any article form followed by the numbers of
+  one or more paragraphs (``მე-14 მუხლის მე-2, 7.1 და მე-9 პუნქტებით``).
+  Each of them gives a reference, also those inside a range.
 - Roman chapter: ``თავი ROMAN`` (e.g. ``თავი XI``)
 - Self-article: ``ამ მუხლის`` / ``წინამდებარე მუხლის`` → emitted as
   ``ChunkReferenceKind.self_article`` so the resolver skips expansion
@@ -39,8 +42,9 @@ Rejection rule:
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from contracts.vector_knowledge import ChunkReference, ChunkReferenceKind
 
@@ -54,6 +58,7 @@ from contracts.vector_knowledge import ChunkReference, ChunkReferenceKind
 # the corpus.
 _GEORGIAN_ORDINAL_WORDS: dict[str, str] = {
     "პირველი": "1",
+    "პირველ": "1",  # dative: ``პირველ პუნქტში``
     "მეორე": "2",
     "მესამე": "3",
     "მეოთხე": "4",
@@ -90,9 +95,10 @@ def _normalize_ordinal_word_ru(word: str) -> Optional[str]:
     return _RUSSIAN_ORDINAL_WORDS.get(str(word or "").strip().lower())
 
 
-# Number forms we accept in body-text article references:
+# Number forms we accept for an article, in headings and in body text:
 #   * ``14``       → ``14``        (plain integer)
 #   * ``14(9)``    → ``14(9)``     (sub-article: "Article 14¹" Georgian notation)
+#   * ``15¹``      → ``15(1)``     (the same, written as a superscript or ``15^1``)
 #   * ``14.7``     → ``14.7``      (legacy decimal article — kept for forward compat)
 #   * ``14.7.3``   → ``14.7.3``    (rare but valid legacy form)
 #   * ``14(9).2``  → ``14(9).2``   (combined; unusual but accepted)
@@ -100,12 +106,29 @@ def _normalize_ordinal_word_ru(word: str) -> Optional[str]:
 # Note: the ``M(N)`` parens notation is the canonical Georgian regulatory
 # form. ``M.N`` is being migrated to ``M(N)`` across the corpus; both
 # forms are accepted here for a smooth migration.
-_NUMBER_DECIMAL = r"\d+(?:\(\d+\))?(?:\.\d+){0,2}"
+_SUPERSCRIPT = r"(?:\^\d+|[⁰¹²³⁴-⁹]+)"
+_NUMBER_DECIMAL = rf"\d+(?:\(\d+\)|{_SUPERSCRIPT})?(?:\.\d+){{0,2}}"
 
-# Paragraph-reference number forms (slice of ``_NUMBER_DECIMAL`` that
-# excludes legacy decimal). Used in standalone paragraph references like
-# ``1(1) პუნქტი`` where the number is the paragraph identifier itself.
-_PARAGRAPH_NUM = r"\d+(?:\(\d+\))?"
+
+def _canonical_article_number(text: str) -> str:
+    """Return the one form that a heading and the references to it share."""
+    number = re.search(_NUMBER_DECIMAL, text).group(0)
+    return re.sub(
+        _SUPERSCRIPT, lambda match: f"({unicodedata.normalize('NFKC', match.group(0).lstrip('^'))})", number
+    )
+
+
+# A paragraph number. The paragraph that an amendment inserts after the 7th is
+# written ``7.1``, ``7(1)``, ``7^1`` or ``7¹`` in the documents.
+_INSERTED = rf"(?:\.\d+|\(\d+\)|{_SUPERSCRIPT})"
+PARAGRAPH_NUMBER = rf"\d+{_INSERTED}?"
+
+
+def canonical_paragraph_number(text: str) -> str:
+    """Return ``7`` or ``7(1)`` for any way to write that paragraph number."""
+    digits = [unicodedata.normalize("NFKC", part) for part in re.findall(r"\d+|[⁰¹²³⁴-⁹]+", text)]
+    return f"{digits[0]}({digits[1]})" if len(digits) > 1 else "".join(digits)
+
 
 # Georgian case-suffix character class on ``მუხლი``. Lists every suffix
 # letter the corpus shows: ``-ის`` (gen), ``-ით`` (instr), ``-ში`` (loc),
@@ -201,7 +224,7 @@ def parse_section_heading(title: str) -> SectionHeadingInfo:
         if match:
             number = match.group(1)
             if field == "article_number":
-                return SectionHeadingInfo(section_kind=kind, article_number=number)
+                return SectionHeadingInfo(section_kind=kind, article_number=_canonical_article_number(number))
             return SectionHeadingInfo(section_kind=kind, chapter_number=number)
     return SectionHeadingInfo()
 
@@ -254,45 +277,44 @@ _SELF_ARTICLE_RE = re.compile(
 # The ``num`` capture is a Python regex group name; the helper iterates
 # all matches and converts each to a :class:`ChunkReference`.
 
-# Paragraph-sub-reference alternatives, shared across all article patterns.
-# Captures one of four forms after the article number:
-#   * prefix-ordinal  ``მე-7 პუნქტი``       (sub_pre=7)
-#   * suffix-ordinal  ``7-ე პუნქტი``        (sub_post=7)
-#   * ordinal word    ``მეშვიდე პუნქტი``    (sub_word=მეშვიდე)
-#   * parens form     ``5(7) პუნქტი``       (sub_paren_num=5(7))
+# The paragraphs named after an article, shared across all article patterns:
+# one, or several in a list or a range. Each is a prefix-ordinal (``მე-7``), a
+# suffix-ordinal (``7-ე``), an ordinal word (``მეშვიდე``) or an inserted
+# paragraph (``7.1``). A bare ``11`` is none of these: where the documents have
+# it, a superscript was lost and ``1¹`` is meant.
+_KA_PARAGRAPH = (
+    rf"(?:მე-{PARAGRAPH_NUMBER}|{PARAGRAPH_NUMBER}-ე|\d+{_INSERTED}|"
+    + "|".join(_GEORGIAN_ORDINAL_WORDS) + ")"
+)
+_DASH = "[-–−—]"
+_LIST_SEPARATOR = rf"(?:\s*,\s*|\s+(?:და|ან)\s+|\s*{_DASH}\s*)"
 _PARAGRAPH_SUB_GROUP = (
-    r"(?:\s+(?:"
-    r"(?P<sub_prefix>მე-(?P<sub_pre>\d+))|"
-    r"(?P<sub_suffix>(?P<sub_post>\d+)-ე)|"
-    r"(?P<sub_word>" + "|".join(_GEORGIAN_ORDINAL_WORDS) + r")|"
-    rf"(?P<sub_paren_num>\d+\(\d+\))"
-    rf")\s+(?P<sub_unit>პუნქტ|ნაწილ){_KA_NOUN_SUFFIX})?"
+    rf"(?:\s+(?P<paragraphs>{_KA_PARAGRAPH}(?:{_LIST_SEPARATOR}{_KA_PARAGRAPH})*)"
+    rf"\s+(?P<sub_unit>პუნქტ|ნაწილ){_KA_NOUN_SUFFIX})?"
 )
 
-# Georgian suffix-ordinal: "24-ე მუხლი[suffix]" possibly followed by a
-# paragraph reference.  Plain integer or decimal article number (parens
-# form like ``14(9)-ე`` is not used in the corpus — parens form supersedes
-# the ordinal-prefix grammar).
-_KA_SUFFIX_ARTICLE = re.compile(
-    rf"(?P<full_num>\d+(?:\.\d+){{0,2}})-ე\s+მუხლ{_KA_NOUN_SUFFIX}"
-    + _PARAGRAPH_SUB_GROUP
+# Georgian article: "24-ე მუხლი[suffix]" (suffix-ordinal), "მე-14 მუხლი"
+# (prefix-ordinal), "14(9) მუხლი" (sub-article) or "14.7 მუხლი" (legacy
+# decimal), one or several in a list or a range, possibly followed by the
+# paragraphs of the last one. As with paragraphs, a bare "361" is no article:
+# "36¹" is meant.
+#
+# "მუხლი" is optional so that a run of numbers which is no list of articles is
+# passed over at once, not tried again from each number in it.
+# :func:`_ka_article_matches` drops those.
+_KA_COMPOUND_NUMBER = rf"\d+(?:(?:\(\d+\)|{_SUPERSCRIPT})(?:\.\d+){{0,2}}|(?:\.\d+){{1,2}})"
+_KA_ORDINAL_NUMBER = rf"(?:მე-{_NUMBER_DECIMAL}|{_NUMBER_DECIMAL}-ე)"
+_KA_ARTICLE_NUMBER = rf"(?:{_KA_ORDINAL_NUMBER}|{_KA_COMPOUND_NUMBER})"
+_KA_ARTICLE = re.compile(
+    rf"(?P<articles>{_KA_ARTICLE_NUMBER}(?:{_LIST_SEPARATOR}{_KA_ARTICLE_NUMBER})*)"
+    rf"(?:\s+(?P<noun>მუხლ){_KA_NOUN_SUFFIX}{_PARAGRAPH_SUB_GROUP})?"
 )
+_ENDS_WITH_ARTICLE_RE = re.compile(rf"მუხლ{_KA_NOUN_SUFFIX}\s+$")
 
-# Georgian prefix-ordinal: "მე-14 მუხლი[suffix]" possibly followed by a
-# paragraph reference.  Plain integer article number only (same reason).
-_KA_PREFIX_ARTICLE = re.compile(
-    rf"მე-(?P<full_num>\d+)\s+მუხლ{_KA_NOUN_SUFFIX}"
-    + _PARAGRAPH_SUB_GROUP
-)
 
-# Georgian compound article: "14(9) მუხლი" (parens sub-article) or
-# "14.7 მუხლი" (legacy decimal).  Negative lookbehind ``(?<![-\d])``
-# prevents capturing the ``2`` in ``მე-2``.  Optionally followed by a
-# paragraph reference.
-_KA_COMPOUND_ARTICLE = re.compile(
-    rf"(?<![-\d])(?P<full_num>\d+\(\d+\)(?:\.\d+)?|\d+\.\d+(?:\.\d+)?)\s+მუხლ{_KA_NOUN_SUFFIX}"
-    + _PARAGRAPH_SUB_GROUP
-)
+def _ka_article_matches(text: str) -> list[re.Match[str]]:
+    return [match for match in _KA_ARTICLE.finditer(text) if match.group("noun")]
+
 
 # Georgian forward article (rare in body, common in target headers but
 # we don't parse from headings here): "მუხლი 14" / "მუხლი 14(9)" /
@@ -322,7 +344,7 @@ _KA_CHAPTER = re.compile(
 # English article: "Article 14" / "Article 14.7" / "Article 14, paragraph 7".
 _EN_ARTICLE = re.compile(
     rf"\bArticle\s+(?P<full_num>{_NUMBER_DECIMAL})\b"
-    rf"(?:[,\s]+(?:paragraph|para\.?|section)\s+(?P<sub_num>\d+))?",
+    rf"(?:[,\s]+(?:paragraph|para\.?|section)\s+(?P<sub_num>{PARAGRAPH_NUMBER}))?",
     re.IGNORECASE,
 )
 
@@ -331,41 +353,38 @@ _EN_ARTICLE = re.compile(
 # character class admits ``й`` so instrumental ``статьёй`` matches.
 _RU_ARTICLE = re.compile(
     rf"\bстать[аяёеиуюй]{{1,3}}\s+(?P<full_num>{_NUMBER_DECIMAL})\b"
-    rf"(?:[,\s]+(?:пункт|часть)\s+(?P<sub_num>\d+))?",
+    rf"(?:[,\s]+(?:пункт|часть)\s+(?P<sub_num>{PARAGRAPH_NUMBER}))?",
     re.IGNORECASE,
 )
 
 
-def _sub_from_match_ka(match: re.Match[str]) -> tuple[Optional[str], Optional[str]]:
-    """Resolve the (sub_kind, sub_number) from a Georgian compound match.
+def _numbers_between(first: str, last: str) -> list[str]:
+    """Return what a range leaves out: 3 and 4 for ``2-5``, 14.13 for ``14.12-14.14``.
 
-    Four named-group alternatives exist for the paragraph number:
-    prefix-ordinal (``მე-N``), suffix-ordinal (``N-ე``), ordinal-word
-    (``პირველი`` etc.), or parens form (``N(M)``). Exactly one is set
-    per match; the rest are ``None``.
+    Nothing between numbers of different series, such as ``3-3(6)``.
     """
-    groups = match.groupdict()
-    sub_pre = groups.get("sub_pre")
-    sub_post = groups.get("sub_post")
-    sub_word = groups.get("sub_word")
-    sub_paren = groups.get("sub_paren_num")
-    sub_unit_raw = groups.get("sub_unit")
-    if not sub_unit_raw:
-        return None, None
+    start, stop = (re.fullmatch(r"(.*?)(\d+)(\)?)", number) for number in (first, last))
+    if start.group(1, 3) != stop.group(1, 3):
+        return []
+    before, after = start.group(1, 3)
+    return [f"{before}{number}{after}" for number in range(int(start.group(2)) + 1, int(stop.group(2)))]
 
-    sub_unit = "paragraph" if sub_unit_raw.startswith("პუნქტ") else "part"
 
-    if sub_pre:
-        return sub_unit, sub_pre
-    if sub_post:
-        return sub_unit, sub_post
-    if sub_word:
-        canonical = _normalize_ordinal_word_ka(sub_word)
-        if canonical:
-            return sub_unit, canonical
-    if sub_paren:
-        return sub_unit, sub_paren
-    return None, None
+def _listed_numbers(text: str, pattern: str, canonical: Callable[[str], str]) -> list[str]:
+    """Return every number in a list such as ``მე-2, 7.1 და მე-9-მე-11``."""
+    numbers: list[str] = []
+    end = 0
+    for match in re.finditer(pattern, text):
+        number = canonical(match.group(0))
+        if re.search(_DASH, text[end : match.start()]):
+            numbers.extend(_numbers_between(numbers[-1], number))
+        numbers.append(number)
+        end = match.end()
+    return numbers
+
+
+def _canonical_paragraph_ka(text: str) -> str:
+    return _normalize_ordinal_word_ka(text) or canonical_paragraph_number(text)
 
 
 def _is_inside_rejection_window(
@@ -375,7 +394,7 @@ def _is_inside_rejection_window(
 ) -> bool:
     """``True`` when any ``კოდექსი`` token sits within
     :data:`REJECTION_WINDOW` chars before this article reference."""
-    window_start = max(0, article_start - REJECTION_WINDOW)
+    window_start = article_start - REJECTION_WINDOW
     return any(window_start <= pos < article_start for pos in rejection_positions)
 
 
@@ -406,7 +425,22 @@ def _make_article_ref(
         return None
 
 
-def parse_outgoing_references(text: str) -> List[ChunkReference]:
+def reference_spans(text: str) -> list[tuple[int, int]]:
+    """Return where each reference in ``text`` starts and ends, so a chunker can keep it whole."""
+    patterns = (
+        _SELF_ARTICLE_RE,
+        _KA_FORWARD_ARTICLE,
+        _KA_SELF_PARAGRAPH,
+        _KA_CHAPTER,
+        _EN_ARTICLE,
+        _RU_ARTICLE,
+    )
+    matches = _ka_article_matches(text)
+    matches += [match for pattern in patterns for match in pattern.finditer(text)]
+    return [match.span() for match in matches]
+
+
+def parse_outgoing_references(text: str, *, preceding: str = "") -> List[ChunkReference]:
     """Parse outbound cross-references from a chunk's body text.
 
     Returns a deduplicated list of :class:`ChunkReference` tuples. Each
@@ -417,6 +451,8 @@ def parse_outgoing_references(text: str) -> List[ChunkReference]:
     Same-document is implicit. The corpus's ``კოდექსი`` references
     (Civil/Tax/Admin/Labor codes) are rejected here because resolving
     them against the citing document would generate false positives.
+    ``preceding`` is the document text just before ``text``: a code named
+    there still counts, so the result does not depend on where a chunk starts.
     """
     body = str(text or "")
     if not body:
@@ -445,7 +481,10 @@ def parse_outgoing_references(text: str) -> List[ChunkReference]:
                 return True
         return False
 
-    rejection_positions = _collect_rejection_positions(body)
+    preceding = preceding[-2 * REJECTION_WINDOW :]
+    rejection_positions = [
+        position - len(preceding) for position in _collect_rejection_positions(preceding + body)
+    ]
 
     # Self-article anchors first — they need to be tagged before any
     # other pattern consumes the same span.
@@ -460,37 +499,46 @@ def parse_outgoing_references(text: str) -> List[ChunkReference]:
             continue
         _add_ref(ref, match.start(), match.end())
 
-    # Compound + bare article forms. Order matters: more-specific
-    # (compound) patterns first so we don't truncate a compound to its
-    # bare article fragment.  ``_KA_FORWARD_ARTICLE`` ("მუხლი N") has
-    # no paragraph-sub group — pass empty sub.  The other three patterns
-    # all carry the unified paragraph-sub group.
-    for pattern in (
-        _KA_SUFFIX_ARTICLE,
-        _KA_PREFIX_ARTICLE,
-        _KA_COMPOUND_ARTICLE,
-        _KA_FORWARD_ARTICLE,
-    ):
-        for match in pattern.finditer(body):
-            if _overlaps_consumed(match.start(), match.end()):
-                continue
-            if _is_inside_rejection_window(body, match.start(), rejection_positions):
-                continue
-            number = match.group("full_num")
-            if pattern is _KA_FORWARD_ARTICLE:
-                sub_kind, sub_number = None, None
-            else:
-                sub_kind, sub_number = _sub_from_match_ka(match)
+    for match in _ka_article_matches(body):
+        if _overlaps_consumed(match.start(), match.end()):
+            continue
+        if _is_inside_rejection_window(body, match.start(), rejection_positions):
+            continue
+        articles = _listed_numbers(match.group("articles"), _KA_ARTICLE_NUMBER, _canonical_article_number)
+        if _ENDS_WITH_ARTICLE_RE.search(body, 0, match.start()):
+            # ``ამ მუხლის მე-2 და 14-ე მუხლის``: only the last number is an article.
+            articles = articles[-1:]
+        sub_unit = match.group("sub_unit") or ""
+        sub_kind = "paragraph" if sub_unit.startswith("პუნქტ") else "part"
+        paragraphs = _listed_numbers(match.group("paragraphs") or "", _KA_PARAGRAPH, _canonical_paragraph_ka)
+        cited = [(article, None) for article in articles[:-1]]
+        cited += [(articles[-1], paragraph) for paragraph in paragraphs or [None]]
+        for article, paragraph in cited:
             _add_ref(
                 _make_article_ref(
-                    number=number,
+                    number=article,
                     raw_text=match.group(0),
-                    sub_kind=sub_kind,
-                    sub_number=sub_number,
+                    sub_kind=sub_kind if paragraph else None,
+                    sub_number=paragraph,
                 ),
                 match.start(),
                 match.end(),
             )
+
+    # "მუხლი N" names no paragraph.
+    for match in _KA_FORWARD_ARTICLE.finditer(body):
+        if _overlaps_consumed(match.start(), match.end()):
+            continue
+        if _is_inside_rejection_window(body, match.start(), rejection_positions):
+            continue
+        _add_ref(
+            _make_article_ref(
+                number=_canonical_article_number(match.group("full_num")),
+                raw_text=match.group(0),
+            ),
+            match.start(),
+            match.end(),
+        )
 
     # Georgian standalone paragraph references: "1(1) პუნქტი" /
     # "3(6) პუნქტი" — paragraphs of the current article without an
@@ -543,7 +591,7 @@ def parse_outgoing_references(text: str) -> List[ChunkReference]:
                 continue
             if _is_inside_rejection_window(body, match.start(), rejection_positions):
                 continue
-            number = match.group("full_num")
+            number = _canonical_article_number(match.group("full_num"))
             sub_num = match.groupdict().get("sub_num")
             sub_kind = "paragraph" if sub_num else None
             _add_ref(
@@ -551,7 +599,7 @@ def parse_outgoing_references(text: str) -> List[ChunkReference]:
                     number=number,
                     raw_text=match.group(0),
                     sub_kind=sub_kind,
-                    sub_number=sub_num,
+                    sub_number=canonical_paragraph_number(sub_num) if sub_num else None,
                 ),
                 match.start(),
                 match.end(),
@@ -565,8 +613,11 @@ def parse_outgoing_references(text: str) -> List[ChunkReference]:
 # ---------------------------------------------------------------------------
 
 __all__ = [
+    "PARAGRAPH_NUMBER",
     "REJECTION_WINDOW",
     "SectionHeadingInfo",
+    "canonical_paragraph_number",
     "parse_outgoing_references",
     "parse_section_heading",
+    "reference_spans",
 ]

@@ -20,6 +20,7 @@ from contracts.vector_knowledge import (
     VectorRetrievalFilters,
 )
 from core.db_gateway import database_connection
+from knowledge.revisions import VISIBLE, read_params
 
 log = logging.getLogger("Enai")
 
@@ -355,14 +356,14 @@ def _search_filter_parts(
     """Build the hard SQL filters shared by dense and lexical retrieval."""
 
     clauses = [
-        "d.is_active = true",
+        VISIBLE,
         (
             "coalesce(d.metadata ->> 'vector_embedding_identity', "
             "'legacy') = :embedding_identity"
         ),
     ]
     params: dict[str, object] = {
-        "embedding_identity": embedding_identity,
+        **read_params(), "embedding_identity": embedding_identity,
     }
     bind_params = []
     languages = [
@@ -414,7 +415,7 @@ def _search_select_list(*, score_expression: str) -> str:
         d.title as document_title,
         d.document_type as document_type,
         d.issuer as document_issuer,
-        d.source_key as source_key,
+        d.logical_key as source_key,
         c.chunk_index,
         c.section_title,
         c.section_path,{phase_b1_select}
@@ -739,11 +740,11 @@ class KnowledgeVectorStore:
         self.schema = schema
 
     def count_active_documents(self) -> int:
-        sql = text(f"select count(*) from {self.schema}.documents where is_active = true")
+        sql = text(f"select count(*) from {self.schema}.documents d where {VISIBLE}")
         with database_connection(
             _resolve_engine(), operation="vector_document_count", begin=True, read_only=True
         ) as conn:
-            return int(conn.execute(sql).scalar_one())
+            return int(conn.execute(sql, read_params()).scalar_one())
 
     def upsert_document(self, document: DocumentRegistration) -> str:
         sql = text(
@@ -1109,7 +1110,7 @@ class KnowledgeVectorStore:
                 d.title as document_title,
                 d.document_type as document_type,
                 d.issuer as document_issuer,
-                d.source_key as source_key,
+                d.logical_key as source_key,
                 c.chunk_index,
                 c.section_title,
                 c.section_path,{phase_b1_select}
@@ -1125,13 +1126,13 @@ class KnowledgeVectorStore:
             join wanted w
               on cast(w.document_id as uuid) = c.document_id
              and w.chunk_index = c.chunk_index
-            where d.is_active = true
+            where {VISIBLE}
             """
         )
         with database_connection(
             _resolve_engine(), operation="vector_chunk_fetch", begin=True, read_only=True
         ) as conn:
-            rows = conn.execute(sql, params).mappings().all()
+            rows = conn.execute(sql, {**params, **read_params()}).mappings().all()
 
         return [_row_to_chunk_record(row, similarity_score=None) for row in rows]
 
@@ -1192,7 +1193,7 @@ class KnowledgeVectorStore:
                 d.title as document_title,
                 d.document_type as document_type,
                 d.issuer as document_issuer,
-                d.source_key as source_key,
+                d.logical_key as source_key,
                 c.chunk_index,
                 c.section_title,
                 c.section_path,
@@ -1213,13 +1214,13 @@ class KnowledgeVectorStore:
             join wanted w
               on cast(w.document_id as uuid) = c.document_id
              and w.article_number = c.article_number
-            where d.is_active = true
+            where {VISIBLE}
               and c.article_number <> ''
             """
         )
         with database_connection(
             _resolve_engine(), operation="vector_reference_fetch", begin=True, read_only=True
         ) as conn:
-            rows = conn.execute(sql, params).mappings().all()
+            rows = conn.execute(sql, {**params, **read_params()}).mappings().all()
 
         return [_row_to_chunk_record(row, similarity_score=None) for row in rows]

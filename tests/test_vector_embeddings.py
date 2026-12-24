@@ -317,7 +317,11 @@ def test_embedding_index_identity_changes_with_task_profile():
     provider._task_profile = "retrieval_document_query_v1"
     typed_identity = vector_embeddings.embedding_index_identity(provider)
 
-    assert legacy_identity == "legacy"
+    # The legacy profile has a full mark too, so texts from another model or corpus never match.
+    assert legacy_identity.startswith("embedding-v1:")
+    provider._task_profile = "legacy"
+    provider._corpus_version = "v3"
+    assert vector_embeddings.embedding_index_identity(provider) != legacy_identity
     assert typed_identity != legacy_identity
     assert len(typed_identity) == 27
 
