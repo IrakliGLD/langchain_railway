@@ -471,17 +471,22 @@ def _reciprocal_rank_fusion(
             ),
         )
     ]
-    from knowledge.vector_store import apply_document_diversity
+    from knowledge.vector_store import _section_key
 
-    # The dense arm has had its limit per document, by similarity. Applied again
-    # to these scores it would hold for every chunk, however weak: they are all
-    # closer together than the tolerance that is meant for similarity.
-    return apply_document_diversity(
-        ordered,
-        top_k=top_k,
-        candidate_scores=scores,
-        max_per_document=top_k,
-    )
+    # The dense arm has had its limits per document and article, by similarity,
+    # so they do not hold here again. Words alone find many chunks of an article
+    # that repeats them: those beyond the first wait.
+    picked: list[VectorChunkRecord] = []
+    waiting: list[VectorChunkRecord] = []
+    sections: set[str] = set()
+    for chunk in ordered:
+        section = _section_key(chunk)
+        if chunk.id not in dense_rank and section in sections:
+            waiting.append(chunk)
+            continue
+        picked.append(chunk)
+        sections.add(section)
+    return [*picked, *waiting][:top_k]
 
 
 def build_vector_filters(
@@ -802,8 +807,9 @@ def retrieve_vector_knowledge(
         # The pack function ignores this field until A.3 cutover, so behaviour
         # in shadow mode is byte-identical to today's prompt content.
         if _adjacency_mode() != "off" and bundle.chunks:
-            bundle.adjacent_chunks = resolve_adjacent_chunks(bundle, store=store)
-            bundle.paragraph_chunks = resolve_paragraph_chunks(bundle, store=store)
+            around = _ChunksAround(bundle.chunks, store)
+            bundle.adjacent_chunks = resolve_adjacent_chunks(bundle, store=around)
+            bundle.paragraph_chunks = resolve_paragraph_chunks(bundle, store=around)
         # Phase B.3: reference expansion.  Same shadow/on/off pattern as
         # adjacency, independent env flag so the two expansion strategies
         # can be rolled out separately.  Pack function ignores
@@ -1028,6 +1034,34 @@ def _rest_of_paragraphs(found: VectorChunkRecord, article: dict[int, VectorChunk
     return [chunk for part in (earlier, later) if len(part) < WHOLE_PARAGRAPH_LIMIT for chunk in part]
 
 
+def _places_around(chunks: list[VectorChunkRecord], distance: int) -> list[tuple[str, int]]:
+    return list(
+        dict.fromkeys(
+            (chunk.document_id, index)
+            for chunk in chunks
+            for index in range(max(0, chunk.chunk_index - distance), chunk.chunk_index + distance + 1)
+            if index != chunk.chunk_index
+        )
+    )
+
+
+class _ChunksAround:
+    """Answers the lookups of both expansions by position from one database read."""
+
+    def __init__(self, found: list[VectorChunkRecord], store: "KnowledgeVectorStore") -> None:
+        self._found = found
+        self._store = store
+        self._chunks: list[VectorChunkRecord] | None = None
+
+    def fetch_chunks_by_index(self, pairs: list[tuple[str, int]]) -> list[VectorChunkRecord]:
+        if self._chunks is None:
+            in_articles = [chunk for chunk in self._found if chunk.article_number]
+            places = _places_around(self._found, 1) + _places_around(in_articles, WHOLE_PARAGRAPH_LIMIT)
+            self._chunks = self._store.fetch_chunks_by_index(list(dict.fromkeys(places)))
+        wanted = set(pairs)
+        return [chunk for chunk in self._chunks if (chunk.document_id, chunk.chunk_index) in wanted]
+
+
 def resolve_paragraph_chunks(
     bundle: Optional[VectorKnowledgeBundle],
     *,
@@ -1044,19 +1078,12 @@ def resolve_paragraph_chunks(
     found = [chunk for chunk in bundle.chunks if chunk.article_number]
     if not found:
         return []
-    around = range(-WHOLE_PARAGRAPH_LIMIT, WHOLE_PARAGRAPH_LIMIT + 1)
-    pairs = dict.fromkeys(
-        (chunk.document_id, chunk.chunk_index + distance)
-        for chunk in found
-        for distance in around
-        if distance and chunk.chunk_index + distance >= 0
-    )
     if store is None:
         from knowledge.vector_store import KnowledgeVectorStore
 
         store = KnowledgeVectorStore()
     try:
-        fetched = store.fetch_chunks_by_index(list(pairs))
+        fetched = store.fetch_chunks_by_index(_places_around(found, WHOLE_PARAGRAPH_LIMIT))
     except Exception as exc:
         log.warning("Paragraph expansion failed; continuing without it: %s", exc)
         return []

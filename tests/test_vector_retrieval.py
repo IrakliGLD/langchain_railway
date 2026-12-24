@@ -283,13 +283,29 @@ def test_fusion_does_not_drop_a_better_ranked_chunk_for_one_of_another_document(
     assert "c2" not in [chunk.id for chunk in fused]
 
 
-def test_fusion_still_takes_one_chunk_of_each_article_first():
-    def of_article(chunk_id, article):
-        return _hybrid_chunk(chunk_id, "a", similarity=0.9).model_copy(update={"section_path": article})
+def _of_article(chunk_id: str, article: str) -> VectorChunkRecord:
+    return _hybrid_chunk(chunk_id, "a", similarity=0.9).model_copy(update={"section_path": article})
 
-    ranked = [of_article("a1", "Article 1"), of_article("a2", "Article 1"), of_article("a3", "Article 2")]
 
-    assert [chunk.id for chunk in _reciprocal_rank_fusion(ranked, ranked, top_k=2, rrf_k=60)] == ["a1", "a3"]
+def test_fusion_keeps_the_best_match_by_meaning_when_its_article_is_there_already():
+    """``list`` starts the paragraph that answers the question. ``other`` is a
+    weaker passage of the same long article, but both arms found it."""
+    others = [_of_article(f"a{number}", f"Article {number}") for number in range(7)]
+    best, weaker = _of_article("list", "Article 3"), _of_article("other", "Article 3")
+
+    fused = _reciprocal_rank_fusion([best, *others, weaker], [weaker, *others], top_k=9, rrf_k=60)
+
+    assert {"list", "other"} <= {chunk.id for chunk in fused}
+
+
+def test_fusion_adds_one_chunk_of_an_article_by_words_before_a_second():
+    by_meaning = [_of_article("a1", "Article 1")]
+    by_words = [_of_article("a2", "Article 1"), _of_article("b1", "Article 2"), _of_article("b2", "Article 2")]
+
+    assert [chunk.id for chunk in _reciprocal_rank_fusion(by_meaning, by_words, top_k=2, rrf_k=60)] == ["a1", "b1"]
+    assert [chunk.id for chunk in _reciprocal_rank_fusion(by_meaning, by_words, top_k=4, rrf_k=60)] == [
+        "a1", "b1", "a2", "b2",
+    ]
 
 
 def test_hybrid_off_does_not_call_lexical_search(monkeypatch):
@@ -2509,6 +2525,23 @@ def test_a_failed_lookup_of_the_rest_leaves_the_answer_with_what_was_found():
             raise RuntimeError("db down")
 
     assert resolve_paragraph_chunks(_bundle([_LONG_LIST[2]]), store=_ExplodingStore()) == []
+
+
+def test_neighbours_and_the_rest_of_paragraphs_take_one_lookup(monkeypatch):
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
+
+    class _Store(_IndexStore):
+        def search_chunks(self, **kwargs):
+            return [_LONG_LIST[2]]
+
+    store = _Store(_LONG_LIST)
+    bundle = retrieve_vector_knowledge(
+        "q", retrieval_mode=VectorKnowledgeMode.active, store=store, embedding_provider=FakeEmbeddingProvider()
+    )
+
+    assert store.calls == 1
+    assert {chunk.id for chunk in bundle.adjacent_chunks} == {"3/1", "3/3"}
+    assert [chunk.id for chunk in bundle.paragraph_chunks] == ["3/3", "3/4", "3/5", "3/6"]
 
 
 @pytest.mark.parametrize("mode, expected", [("off", []), ("shadow", ["3/3"]), ("on", ["3/3"])])

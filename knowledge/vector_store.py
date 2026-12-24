@@ -660,17 +660,11 @@ def apply_document_diversity(
     *,
     top_k: int,
     candidate_scores: dict[str, float],
-    max_per_document: int | None = None,
 ) -> List[VectorChunkRecord]:
-    """Pick ``top_k`` ranked candidates, with a limit per document and section.
-
-    ``VECTOR_KNOWLEDGE_DIVERSITY_SCORE_TOLERANCE`` is on the scale of cosine
-    similarity, so a caller with other scores sets ``max_per_document`` itself.
-    """
     if len(candidates) < top_k or top_k <= 1:
         return candidates[:top_k]
 
-    max_per_document = max(1, max_per_document or VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT)
+    max_per_document = max(1, VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT)
     max_per_section = max(1, VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_SECTION)
     best_score = max(candidate_scores.values())
     diversity_floor = (

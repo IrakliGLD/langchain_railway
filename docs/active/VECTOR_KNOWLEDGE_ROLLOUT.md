@@ -93,10 +93,11 @@ its strategy:
 - `dense_cosine_rerank_v2` — raw-cosine eligibility followed by the bounded
   deterministic reranker.
 - `postgres_fts_rrf_v2` — PostgreSQL `simple` FTS fused with dense ranks by
-  reciprocal-rank fusion. `v2` keeps the fused order and takes one chunk of
-  each article first. `v1` also applied the limit per document to the fused
-  scores, which are all within its tolerance, so weak chunks of other documents
-  replaced better ones.
+  reciprocal-rank fusion. `v2` does not limit the
+  dense arm again: it has had its limits per document and article. Of the
+  chunks that only words found, one of each article comes first. `v1` applied
+  both limits to the fused scores, which are all within the tolerance for
+  similarity, so weak chunks replaced better ones.
 
 Stage `0.3` traces emit `strategy_version`. Hybrid comparison traces emit both
 the applied version and the would-be fused version, so shadow observations
