@@ -198,6 +198,43 @@ class TestConceptualPathDegrades:
         )
 
 
+class TestConceptualListKeepsTheAnswer:
+    """The model's answer carries the scope, exceptions and article references.
+
+    On 2026-12-24 a real question about registration documents was shown as
+    bare claims: the statement that they apply only to a temporary
+    registration was dropped, so a special rule read as the general one.
+    """
+
+    @staticmethod
+    def _shown(answer, claims):
+        ctx = QueryContext(query="Which documents are required?")
+        ctx.question_analysis = SimpleNamespace(answer_kind=AnswerKind.LIST)
+        ctx.question_analysis_source = "llm_active"
+        ctx.summary = answer
+        ctx.summary_claims = claims
+        summarizer._enforce_atomic_conceptual_list(ctx)
+        return ctx.summary
+
+    @pytest.mark.parametrize("marks", [("- ", "- "), ("1. ", "2. "), ("**1.** ", "**2.** "), ("ა) ", "ბ) ")])
+    def test_answer_with_its_own_list_is_unchanged(self, marks):
+        answer = (
+            "These apply only to temporary registration:\n\n"
+            f"{marks[0]}an application (Article 4.1)\n"
+            f"{marks[1]}a registry extract (Article 4.1)\n\n"
+            "The sources do not give the general list."
+        )
+
+        assert self._shown(answer, ["An application.", "A registry extract."]) == answer
+
+    def test_answer_without_a_list_gets_one_and_keeps_its_text(self):
+        answer = "Only for temporary registration: an application and an extract."
+
+        assert self._shown(answer, ["An application.", "- An extract."]) == (
+            answer + "\n\n- An application.\n- An extract."
+        )
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 

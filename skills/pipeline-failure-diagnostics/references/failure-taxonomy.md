@@ -41,7 +41,11 @@ where `<X>` was correct and `<Y>` is "safer" (`KNOWLEDGE` or `TIMESERIES`). The 
 
 **Don't**: remove the cross-check entirely (data questions still benefit from it).
 
-**Do**: narrow the override condition. When `llm_kind=LIST`, `confidence ≥ 0.85`, and `query_type ∈ {regulatory_procedure, conceptual_definition}`, trust the LLM. Otherwise keep current behavior.
+**Do**: narrow the override condition. When `llm_kind=LIST` and `query_type=regulatory_procedure`, trust the LLM at any confidence: the analyzer contract offers both LIST and KNOWLEDGE for that type, and `confidence` scores the classification, not the answer shape. For `conceptual_definition`, trust LIST only at `confidence ≥ 0.85`. Otherwise keep current behavior.
+
+**Also check the retrieval tier**: LIST is a data shape elsewhere, so a legal list used to be searched at LIGHT (two passages) or SKIP. `_resolve_vector_retrieval_tier` now gives it FULL.
+
+**Also check the renderer**: `_enforce_atomic_conceptual_list` used to replace the whole answer with its claims, which dropped the scope, exceptions and article references (2026-12-24: a temporary-registration rule read as the general one). It now keeps the answer and adds the claims only when the answer shows no list.
 
 **OBSERVED** (2026-05-09): "who can trade on the exchange during transitory model" — LLM correctly emitted `LIST`, code overrode to `KNOWLEDGE`, narrative output added "Commercial Importers (Traders)" which was not in the source. Fix in progress (Phase 3 of the 2026-05 fix series).
 

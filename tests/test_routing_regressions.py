@@ -85,8 +85,10 @@ from contracts.question_analysis import (  # noqa: E402
     AnswerKind,
     QueryType,
     QuestionAnalysis,
+    RenderStyle,
     VisualizationInfo,
 )
+from contracts.vector_knowledge import VectorRetrievalTier  # noqa: E402
 from models import QueryContext  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -244,26 +246,97 @@ class TestLegalListCrossCheckException:
         # cross-check returns early; LIST preserved.
         assert qa.answer_kind == AnswerKind.LIST
 
-    def test_low_confidence_legal_list_does_not_use_exception(self):
-        """The exception requires confidence >= 0.85. At lower confidence
-        the cross-check falls through to the standard safer-option logic.
-        For regulatory_procedure the derived kind is KNOWLEDGE (safe);
-        LIST is not in the safe set; so the override clobbers to KNOWLEDGE.
+    @pytest.mark.parametrize("confidence", [0.5, 0.76, 0.78, 0.84])
+    def test_regulatory_list_does_not_depend_on_confidence(self, confidence):
+        """The analyzer contract allows LIST and KNOWLEDGE for this query type.
+
+        ``confidence`` scores the question's classification, not the shape of
+        its answer, so it cannot decide between two allowed shapes. Two live
+        questions on 2026-12-24 (0.76 and 0.78) lost their list this way.
         """
         qa = _make_qa(
             raw_query="who can participate?",
             query_type="regulatory_procedure",
             answer_kind="list",
+            confidence=confidence,
+        )
+
+        _cross_check_answer_kind(_make_ctx(qa))
+
+        assert qa.answer_kind == AnswerKind.LIST
+
+    def test_low_confidence_conceptual_list_becomes_knowledge(self):
+        """The contract gives conceptual_definition one shape, KNOWLEDGE, so a
+        LIST there is a real disagreement and still needs high confidence.
+        """
+        qa = _make_qa(
+            raw_query="what is balancing electricity?",
+            query_type="conceptual_definition",
+            answer_kind="list",
             confidence=0.5,
         )
+
+        _cross_check_answer_kind(_make_ctx(qa))
+
+        assert qa.answer_kind == AnswerKind.KNOWLEDGE
+
+    def test_other_shapes_for_regulatory_questions_still_become_knowledge(self):
+        qa = _make_qa(
+            raw_query="how does a participant register?",
+            query_type="regulatory_procedure",
+            answer_kind="scalar",
+            confidence=0.95,
+        )
+
+        _cross_check_answer_kind(_make_ctx(qa))
+
+        assert qa.answer_kind == AnswerKind.KNOWLEDGE
+
+
+class TestLegalListRetrievalTier:
+    """A list taken from the law is answered from the retrieved passages, so it
+    needs the full search. LIST is otherwise a data shape: two passages, or none.
+    """
+
+    @pytest.mark.parametrize("render_style", ["narrative", "deterministic"])
+    @pytest.mark.parametrize(
+        "query_type", ["regulatory_procedure", "conceptual_definition"]
+    )
+    def test_legal_list_gets_full_retrieval(self, query_type, render_style):
+        qa = _make_qa(
+            raw_query="who can trade on the exchange?",
+            query_type=query_type,
+            answer_kind="list",
+            confidence=0.9,
+        )
+        qa.render_style = RenderStyle(render_style)
         ctx = _make_ctx(qa)
 
-        _cross_check_answer_kind(ctx)
+        pipeline._finalize_answer_kind(ctx)
 
-        assert qa.answer_kind == AnswerKind.KNOWLEDGE, (
-            "Below-threshold confidence should not trigger the legal-list "
-            "exception; the cross-check should clobber LIST to KNOWLEDGE"
+        assert ctx.effective_answer_kind == AnswerKind.LIST
+        assert pipeline._resolve_vector_tier(ctx) == VectorRetrievalTier.FULL
+
+    @pytest.mark.parametrize(
+        ("render_style", "tier"),
+        [
+            ("narrative", VectorRetrievalTier.LIGHT),
+            ("deterministic", VectorRetrievalTier.SKIP),
+        ],
+    )
+    def test_data_list_keeps_its_small_retrieval(self, render_style, tier):
+        qa = _make_qa(
+            raw_query="list the plants with the highest output",
+            query_type="data_retrieval",
+            answer_kind="list",
+            confidence=0.9,
         )
+        qa.render_style = RenderStyle(render_style)
+        ctx = _make_ctx(qa)
+
+        pipeline._finalize_answer_kind(ctx)
+
+        assert pipeline._resolve_vector_tier(ctx) == tier
 
 
 # ---------------------------------------------------------------------------

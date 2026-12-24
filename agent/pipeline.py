@@ -529,10 +529,18 @@ _SAFE_ANSWER_KINDS = frozenset({AnswerKind.TIMESERIES, AnswerKind.EXPLANATION, A
 # answer_kind=LIST should be trusted over the deterministic KNOWLEDGE fallback.
 # Narrative summarisation of an enumerated legal source (eligible parties,
 # requirements, documents) tends to drop or merge items; LIST forces complete
-# enumeration. Gated on high confidence to avoid clobbering low-quality LLM
-# guesses.
-_LEGAL_LIST_QUERY_TYPES = frozenset({"regulatory_procedure", "conceptual_definition"})
-_LEGAL_LIST_MIN_CONFIDENCE = 0.85
+# enumeration.
+#
+# The value is the lowest classification confidence at which LIST is trusted.
+# The analyzer contract offers both LIST and KNOWLEDGE for regulatory_procedure,
+# so LIST is not a disagreement there, and ``confidence`` (which scores the
+# question's classification, not its answer shape) cannot decide between them.
+# For conceptual_definition the contract names KNOWLEDGE only, so LIST still
+# needs high confidence.
+_LEGAL_LIST_MIN_CONFIDENCE = {
+    "regulatory_procedure": 0.0,
+    "conceptual_definition": 0.85,
+}
 
 
 def _derive_answer_kind_from_query_type(ctx) -> AnswerKind | None:
@@ -680,6 +688,7 @@ def _resolve_vector_retrieval_tier(
     is_conceptual: bool = False,
     topics=None,
     answers_from_data: bool = False,
+    lists_from_law: bool = False,
 ) -> VectorRetrievalTier:
     """Decide how much vector-retrieval effort a query warrants.
 
@@ -687,6 +696,9 @@ def _resolve_vector_retrieval_tier(
 
     * KNOWLEDGE / EXPLANATION → ``FULL`` — the retrieved passages *are*
       the answer (knowledge) or the primary explanatory backing.
+    * LIST with ``lists_from_law=True`` → ``FULL`` whatever the render style —
+      the items are enumerated from the retrieved legal passages, so this LIST
+      is a knowledge answer and not a data shape.
     * CLARIFY → ``SKIP`` — no data to ground, no knowledge to cite.
     * Data shapes (SCALAR / LIST / TIMESERIES / COMPARISON / FORECAST /
       SCENARIO) with ``DETERMINISTIC`` render → ``SKIP`` — the generic
@@ -732,6 +744,9 @@ def _resolve_vector_retrieval_tier(
         return VectorRetrievalTier.SKIP
 
     if answer_kind in (AnswerKind.KNOWLEDGE, AnswerKind.EXPLANATION):
+        return VectorRetrievalTier.FULL
+
+    if answer_kind == AnswerKind.LIST and lists_from_law:
         return VectorRetrievalTier.FULL
 
     topic_set = (
@@ -795,16 +810,17 @@ def _cross_check_answer_kind(ctx) -> None:
     if llm_kind == derived_kind:
         return
 
-    # Legal-list exception: when the LLM emits LIST with high confidence for a
-    # regulatory or conceptual question, the source is almost always a legal
-    # text that enumerates items (eligible parties, requirements, documents).
+    # Legal-list exception: when the LLM emits LIST for a regulatory question, or
+    # with high confidence for a conceptual one, the source is almost always a
+    # legal text that enumerates items (eligible parties, requirements, documents).
     # Forcing such answers into KNOWLEDGE narrative loses items to paraphrase.
     # See skills/pipeline-failure-diagnostics/references/failure-taxonomy.md
     # Pattern B for the post-mortem.
+    min_confidence = _LEGAL_LIST_MIN_CONFIDENCE.get(qa.classification.query_type.value)
     if (
         llm_kind == AnswerKind.LIST
-        and qa.classification.query_type.value in _LEGAL_LIST_QUERY_TYPES
-        and qa.classification.confidence >= _LEGAL_LIST_MIN_CONFIDENCE
+        and min_confidence is not None
+        and qa.classification.confidence >= min_confidence
     ):
         metrics.log_analyzer_cross_check("legal_list_exception")
         log.info(
@@ -2610,6 +2626,10 @@ def _resolve_vector_tier(ctx: QueryContext) -> "VectorRetrievalTier":
         is_conceptual=bool(ctx.is_conceptual),
         topics=_candidate_topic_names,
         answers_from_data=_answers_from_data,
+        lists_from_law=(
+            _qa_for_tier is not None
+            and _qa_for_tier.classification.query_type.value in _ALWAYS_KNOWLEDGE_TYPES
+        ),
     )
     ctx.vector_retrieval_tier = _retrieval_tier
     if _retrieval_tier == VectorRetrievalTier.SKIP:

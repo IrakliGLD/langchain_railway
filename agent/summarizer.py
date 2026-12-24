@@ -408,9 +408,20 @@ def _extract_vector_preferred_topics(ctx: QueryContext) -> Optional[List[str]]:
 
 _VISIBLE_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)")
 
+# Wider than the prefix above: legal answers also use bold numbers ("**1.** ")
+# and the law's own sub-point letters ("ა) ").
+_LIST_LINE_RE = re.compile(
+    r"^\s*(?:[-*+•]|\*{0,2}(?:\d+|[^\W\d_])[.)]\*{0,2})\s+", re.MULTILINE
+)
+
 
 def _enforce_atomic_conceptual_list(ctx: QueryContext) -> None:
-    """Render one visible bullet for every structured LIST claim."""
+    """Make sure a LIST answer shows a list, without dropping the answer's text.
+
+    The answer states what the list covers, its exceptions and its article
+    references. Claims carry the items alone, so they never replace the answer:
+    they are added below it only when it has no list of its own.
+    """
 
     if ctx.terminal_outcome:
         return
@@ -428,13 +439,20 @@ def _enforce_atomic_conceptual_list(ctx: QueryContext) -> None:
         log.warning("Atomic list contract could not render: structured response contained no claims")
         return
     ctx.summary_claims = items
-    ctx.summary = "\n".join(f"- {item}" for item in items)
+    answer = str(ctx.summary or "").rstrip()
+    list_lines = len(_LIST_LINE_RE.findall(answer))
+    list_added = list_lines < min(2, len(items))
+    if list_added:
+        bullets = "\n".join(f"- {item}" for item in items)
+        ctx.summary = f"{answer}\n\n{bullets}" if answer else bullets
     trace_detail(
         log,
         ctx,
         "stage_4_conceptual_summary",
         "atomic_list_rendered",
         item_count=len(items),
+        answer_list_lines=list_lines,
+        list_added=list_added,
     )
 
 

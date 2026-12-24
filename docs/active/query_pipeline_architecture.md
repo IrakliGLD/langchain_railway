@@ -92,8 +92,8 @@ HTTP /ask
 │   │
 │   │ Active cross-check: LLM-emitted vs query_type-derived answer_kind.
 │   │ Disagreement is logged; the safer option is preferred unless the
-│   │ legal-list exception applies (LIST + regulatory/conceptual +
-│   │ confidence ≥ 0.85).
+│   │ legal-list exception applies (LIST + regulatory at any
+│   │ confidence, or LIST + conceptual at confidence ≥ 0.85).
 │   │
 │   │ Fallback when the analyzer is disabled/fails: derive answer_kind
 │   │ from query_type mapping where unambiguous; derive tool from the
@@ -102,7 +102,8 @@ HTTP /ask
 │   → The analyzer's output is the contract. Downstream stages trust it.
 │
 ├─ Stage 0.3: vector knowledge retrieval (three-tier)
-│   ├─ KNOWLEDGE / EXPLANATION → FULL (top-K=6, over-fetched candidate pool)
+│   ├─ KNOWLEDGE / EXPLANATION, or LIST for a regulatory/conceptual
+│   │    question → FULL (top-K=6, over-fetched candidate pool)
 │   ├─ data + NARRATIVE → LIGHT (top-K=2, tighter candidate pool)
 │   └─ data + DETERMINISTIC, or CLARIFY → SKIP
 │
@@ -205,7 +206,7 @@ Detects language, picks light/analyst mode, runs the heuristic conceptual classi
 
 The semantic centre of the pipeline. Emits the full contract listed in §2.3. Prompt assembly is dynamic: `_classify_analyzer_prompt_profile` + `_build_analyzer_prompt_blocks` choose ordered blocks per question family, and section-aware truncation drops the least-relevant blocks first per `_ANALYZER_TRUNCATION_DATA` / `_ANALYZER_TRUNCATION_KNOWLEDGE`. Fast mode swaps the budget for `FAST_MODE_ANALYZER_BUDGET`; deep mode reads `ANALYZER_PROMPT_BUDGET_MAX_CHARS` (separate from `SUMMARIZER_PROMPT_BUDGET_MAX_CHARS`; both default to the legacy `PROMPT_BUDGET_MAX_CHARS`).
 
-Active cross-check (`_cross_check_answer_kind`) compares the LLM-emitted `answer_kind` against a `query_type`-derived value every call. On disagreement the safer option is preferred unless the legal-list exception fires (LIST + regulatory/conceptual + confidence ≥ 0.85). The scenario-metric override (EXPLANATION/SCALAR/TIMESERIES → SCENARIO when the analyzer emits a scenario-family derived metric) is gated by the shared deterministic scenario contract: the numerical parameter must match the raw question and must be bound to the same subject the request transforms. Bare dates, mismatched factors, and cross-metric causal counterfactuals do not qualify.
+Active cross-check (`_cross_check_answer_kind`) compares the LLM-emitted `answer_kind` against a `query_type`-derived value every call. On disagreement the safer option is preferred unless the legal-list exception fires (LIST + regulatory at any confidence, or LIST + conceptual at confidence ≥ 0.85). The scenario-metric override (EXPLANATION/SCALAR/TIMESERIES → SCENARIO when the analyzer emits a scenario-family derived metric) is gated by the shared deterministic scenario contract: the numerical parameter must match the raw question and must be bound to the same subject the request transforms. Bare dates, mismatched factors, and cross-metric causal counterfactuals do not qualify.
 
 **Guardrail reading rule (2026-08-09).** The deterministic guardrails in [`agent/question_interpretation.py`](../../agent/question_interpretation.py) that coerce analyzer output onto a fixed route split their inputs in two. **Positive conditions** — what the question is about, what it asks for, and the metric or pair the guardrail routes to — read `_asked_question_surface`, the question alone. **Negative brakes** read the whole text, because a disqualifying mention anywhere is still a reason to leave the analyzer's routing alone. A report track query carries its research title, coverage bullets, and the entire report request beneath the question; matching a positive condition inside those lines classifies a track by its neighbours. That has cost four separate misroutes (jobs 37567e5f, 40e55527, and the May-2026 supply track that a context-borrowed "evolution" turned into a full-history trend). Add no positive condition that reads past `_asked_question_surface`.
 
@@ -213,11 +214,12 @@ Active cross-check (`_cross_check_answer_kind`) compares the LLM-emitted `answer
 
 ### 3.3 Stage 0.3 — Vector Knowledge Retrieval
 
-Three-tier (`VectorRetrievalTier`): FULL for knowledge/explanation, LIGHT
-(top-K=2, tighter candidate pool, no boost-term expansion) for narrative data,
-SKIP for deterministic data and CLARIFY. The tier is computed by
-`_resolve_vector_retrieval_tier` from `answer_kind` + `render_style`. Dense
-candidates must first pass the raw-cosine threshold, then bounded deterministic
+Three-tier (`VectorRetrievalTier`): FULL for knowledge/explanation and for a
+LIST that answers a regulatory or conceptual question, LIGHT (top-K=2, tighter
+candidate pool, no boost-term expansion) for narrative data, SKIP for
+deterministic data and CLARIFY. The tier is computed by
+`_resolve_vector_retrieval_tier` from `answer_kind` + `render_style` (+ the
+query type for LIST). Dense candidates must first pass the raw-cosine threshold, then bounded deterministic
 topic/domain/lexical signals reorder the survivors.
 
 **True hybrid retrieval (Phase 5, env-gated).** An independent PostgreSQL
