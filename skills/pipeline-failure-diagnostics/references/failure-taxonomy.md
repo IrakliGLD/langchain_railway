@@ -47,7 +47,7 @@ where `<X>` was correct and `<Y>` is "safer" (`KNOWLEDGE` or `TIMESERIES`). The 
 
 **Also check the renderer**: `_enforce_atomic_conceptual_list` used to replace the whole answer with its claims, which dropped the scope, exceptions and article references (2026-12-24: a temporary-registration rule read as the general one). It now keeps the answer and adds the claims only when the answer shows no list.
 
-**Also check the writing time**: the model used to write every legal list twice, in the answer and in `claims`. The second copy was 15–32% of four real replies (2026-12-24), and both first runs hit the request deadline. A legal list is now requested only in the answer.
+**Also check the writing time**: the model used to write every legal answer twice, in the answer and in `claims`. The second copy was 15–32% of four real list replies (2026-12-24), and both first runs hit the request deadline. A legal answer is now requested without `claims`, and a list names the law once above its items instead of after each one.
 
 **OBSERVED** (2026-05-09): "who can trade on the exchange during transitory model" — LLM correctly emitted `LIST`, code overrode to `KNOWLEDGE`, narrative output added "Commercial Importers (Traders)" which was not in the source. Fix in progress (Phase 3 of the 2026-05 fix series).
 

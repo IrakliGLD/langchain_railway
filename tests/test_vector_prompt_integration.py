@@ -49,6 +49,7 @@ from contracts.vector_knowledge import (  # noqa: E402
 )
 from core.llm import SummaryEnvelope  # noqa: E402
 from models import QueryContext  # noqa: E402
+from skills.loader import load_reference  # noqa: E402
 
 
 def _vector_bundle():
@@ -300,31 +301,57 @@ def _summary_request(monkeypatch, *, answer_kind, response_mode, skills=True):
 
 
 @pytest.mark.parametrize("skills", [True, False])
-def test_legal_list_is_requested_only_once(monkeypatch, skills):
-    """The model wrote every item twice, in the answer and again in claims.
+@pytest.mark.parametrize("answer_kind", ["list", "knowledge", "explanation"])
+def test_legal_answer_is_requested_only_once(monkeypatch, answer_kind, skills):
+    """The model wrote every statement twice, in the answer and again in claims.
 
     In the real runs of 2026-12-24 the second copy was a sixth of the reply, and
     long lists ran into the request deadline.
     """
     schema, prompt = _summary_request(
-        monkeypatch, answer_kind="list", response_mode="knowledge_primary", skills=skills
+        monkeypatch, answer_kind=answer_kind, response_mode="knowledge_primary", skills=skills
     )
 
     assert set(schema) == {"answer", "citations", "confidence"}
-    assert "ATOMIC LIST CONTRACT" in prompt
+    assert ("ATOMIC LIST CONTRACT" in prompt) == (answer_kind == "list")
     assert "claims" not in prompt.partition("ATOMIC LIST CONTRACT")[2]
 
 
-@pytest.mark.parametrize(
-    ("answer_kind", "response_mode"),
-    [("list", "data_primary"), ("knowledge", "knowledge_primary")],
-)
-def test_other_answers_still_request_claims(monkeypatch, answer_kind, response_mode):
+@pytest.mark.parametrize("answer_kind", ["list", "explanation"])
+def test_answers_from_data_still_request_claims(monkeypatch, answer_kind):
     schema, _prompt = _summary_request(
-        monkeypatch, answer_kind=answer_kind, response_mode=response_mode
+        monkeypatch, answer_kind=answer_kind, response_mode="data_primary"
     )
 
     assert "claims" in schema
+
+
+@pytest.mark.parametrize("skills", [True, False])
+def test_a_list_names_the_law_once(monkeypatch, skills):
+    """A real answer repeated title, article and point after each of 17 items.
+
+    That was 14 of the 101 seconds it took to write (2026-12-25).
+    """
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind="list", response_mode="knowledge_primary", skills=skills
+    )
+    rules = prompt.lower().splitlines()
+
+    # Wherever the title is asked for, the rule for lists comes right after it.
+    asked = [
+        i for i, line in enumerate(rules)
+        if "include the regulation/document title together with" in line
+    ]
+    assert len(asked) == (2 if skills else 1)
+    for i in asked:
+        assert rules[i + 1].startswith("- in a list, name the document, article and paragraph once")
+
+
+def test_no_guidance_asks_for_the_reference_next_to_each_item():
+    catalog = load_reference("answer-composer", "focus-guidance-catalog.md")
+
+    assert "next to each item" not in catalog
+    assert "name the article once in the line above the list" in catalog
 
 
 def test_legal_list_items_are_taken_from_the_answer(monkeypatch):

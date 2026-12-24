@@ -122,7 +122,7 @@ When the user asks "who can / who is eligible / what are the requirements / what
 - Do not introduce categories not in the source. If the source does not list "Commercial Importers (Traders)", do not add that line — even if it is a real-world category that exists elsewhere in the market.
 - For each item, keep the source's own qualifier and scope. If the source says "registered as X with Y, and meeting condition Z", reproduce all three; do not drop the qualifier.
 - If two items in the source belong to the same category but have different conditions, list them separately so the conditions stay attached to the right item.
-- If the source enumerates items in a numbered article, include the article reference inline next to each item or in a leading sentence.
+- If the source enumerates items in a numbered article, name the article once in the line above the list. Give each item only its own sub-point, not the full reference.
 
 #### Worked example (illustrative shape, not a real source)
 
