@@ -45,7 +45,7 @@ When a user pastes a log, find these lines in order:
 
 ## Multi-stage anti-patterns to spot
 
-**Silent retry on summarizer.** Look for:
+**Silent retry on summarizer.** Only in logs from before 2026-12-23, when the provider clients were LangChain's. `core/provider_clients.py` sends one request per call, so a retry now shows as a separate application attempt. In old logs, look for:
 ```
 WARNING Retrying langchain_google_genai.chat_models._chat_with_retry ... DeadlineExceeded: 504
 ```

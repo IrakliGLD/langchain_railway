@@ -108,7 +108,7 @@ def test_successful_native_call_has_one_attempt_and_provider_specific_timeout(
     assert (breaker.successes, breaker.failures) == (1, 0)
 
 
-def test_gemini_constructor_timeout_uses_langchain_seconds(monkeypatch):
+def test_gemini_constructor_timeout_is_in_seconds(monkeypatch):
     monkeypatch.setenv("SUPABASE_DB_URL", "postgresql://user:pass@localhost/db")
     monkeypatch.setenv("ENAI_GATEWAY_SECRET", "test-gateway")
     monkeypatch.setenv("ENAI_SESSION_SIGNING_SECRET", "test-session")
@@ -122,7 +122,7 @@ def test_gemini_constructor_timeout_uses_langchain_seconds(monkeypatch):
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    monkeypatch.setattr(llm_runtime, "ChatGoogleGenerativeAI", _FakeGemini)
+    monkeypatch.setattr(llm_runtime, "GeminiChat", _FakeGemini)
     monkeypatch.setattr(llm_runtime, "_gemini_llm", None)
 
     llm_runtime.get_gemini()

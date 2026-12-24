@@ -23,7 +23,7 @@ load_dotenv()
 # LLM API Keys
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-# NVIDIA (build.nvidia.com) is OpenAI-API-compatible; reached via ChatOpenAI
+# NVIDIA (build.nvidia.com) is OpenAI-API-compatible; reached via OpenAIChat
 # with a custom base_url. Key supplied via env, like the providers above.
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
 
@@ -249,12 +249,12 @@ ENABLE_PUBLIC_BEARER_AUTH = ENAI_AUTH_MODE == "gateway_and_bearer"
 MODEL_TYPE = os.getenv("MODEL_TYPE", "gemini").lower()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-# NVIDIA (build.nvidia.com) — OpenAI-API-compatible endpoint driven via ChatOpenAI.
+# NVIDIA (build.nvidia.com) — OpenAI-API-compatible endpoint driven via OpenAIChat.
 # Any NIM model id works env-only, e.g. NVIDIA_MODEL=z-ai/glm-5.2 (with
 # MODEL_TYPE=nvidia); namespaced vendor/model ids classify to this provider
 # for cost attribution automatically. Restart required (env read at import).
 # Qwen (qwencloud / DashScope) — OpenAI-API-compatible endpoint driven via
-# ChatOpenAI, with its own provider key so cost attribution and the circuit
+# OpenAIChat, with its own provider key so cost attribution and the circuit
 # breaker stay separate from NVIDIA. The default is the international
 # compatible-mode endpoint documented in qwencloud's getting-started guide;
 # accounts in other regions must override it.

@@ -121,7 +121,7 @@ class TestStageOverrideProviderHonesty:
 
         def _boom(**kwargs):
             raise AssertionError("Gemini client must not be constructed for a non-Gemini primary")
-        monkeypatch.setattr(core_llm, "ChatGoogleGenerativeAI", _boom)
+        monkeypatch.setattr(core_llm, "GeminiChat", _boom)
 
         result = core_llm.get_llm_for_stage(stage_model="gemini-2.5-pro")
         assert result is primary
@@ -135,7 +135,7 @@ class TestStageOverrideProviderHonesty:
 
         monkeypatch.setattr(core_llm, "MODEL_TYPE", "gemini")
         monkeypatch.setattr(core_llm, "GOOGLE_API_KEY", "g-key")
-        monkeypatch.setattr(core_llm, "ChatGoogleGenerativeAI", _FakeGemini)
+        monkeypatch.setattr(core_llm, "GeminiChat", _FakeGemini)
         monkeypatch.setattr(core_llm, "_stage_model_cache", {})
 
         result = core_llm.get_llm_for_stage(stage_model="gemini-2.5-pro")
@@ -163,11 +163,11 @@ class TestOpenAITimeout:
 
         captured = {}
 
-        class _FakeChatOpenAI:
+        class _FakeOpenAIChat:
             def __init__(self, **kwargs):
                 captured.update(kwargs)
 
-        monkeypatch.setattr(llm_runtime, "ChatOpenAI", _FakeChatOpenAI)
+        monkeypatch.setattr(llm_runtime, "OpenAIChat", _FakeOpenAIChat)
         monkeypatch.setattr(llm_runtime, "OPENAI_API_KEY", "k")
         monkeypatch.setattr(llm_runtime, "_openai_llm", None)
         return llm_runtime, captured

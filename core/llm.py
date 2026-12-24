@@ -29,8 +29,6 @@ from dateutil.relativedelta import relativedelta
 if TYPE_CHECKING:
     from contracts.vector_knowledge import VectorKnowledgeBundle
 
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, ValidationError
 
 import knowledge as knowledge_module
@@ -213,7 +211,9 @@ def _is_fast_pipeline_mode() -> bool:
 # keep working.
 from contracts.summary import SummaryEnvelope  # noqa: F401 — re-export surface
 from core.llm_runtime import (  # noqa: F401 — re-export surface
+    GeminiChat,
     LLMResponseCache,
+    OpenAIChat,
     _extract_cache_write_tokens,
     _extract_cached_prompt_tokens,
     _extract_token_usage,
@@ -1093,7 +1093,7 @@ def get_llm_for_stage(
     When *max_retries* is provided a dedicated instance with that retry limit
     is cached separately.  Use ``max_retries=1`` for the summarizer so that
     504 DeadlineExceeded errors reach our application-level retry loop
-    after one attempt instead of being consumed by langchain's internal retries.
+    after one attempt instead of being consumed by the SDK's own retries.
     (``max_retries=0`` is treated as "use defaults" by the Google SDK.)
 
     Falls back to the active provider's primary client (``get_primary_llm()``)
@@ -1131,11 +1131,10 @@ def get_llm_for_stage(
             return get_primary_llm()
 
         if stage_model not in _stage_model_cache:
-            _stage_model_cache[stage_model] = ChatGoogleGenerativeAI(
+            _stage_model_cache[stage_model] = GeminiChat(
                 model=stage_model,
                 google_api_key=GOOGLE_API_KEY,
                 temperature=0,
-                convert_system_message_to_human=True,
                 max_retries=1,
                 request_timeout=max(0.001, float(GEMINI_TIMEOUT_SECONDS or 120.0)),
             )
@@ -1161,13 +1160,12 @@ def get_llm_for_stage(
             model=effective_model,
             google_api_key=GOOGLE_API_KEY,
             temperature=0,
-            convert_system_message_to_human=True,
             max_retries=max_retries if max_retries is not None else 2,
             request_timeout=max(0.001, float(GEMINI_TIMEOUT_SECONDS or 120.0)),
         )
         if thinking_budget is not None:
             kwargs["thinking_budget"] = thinking_budget
-        _stage_model_cache[cache_key] = ChatGoogleGenerativeAI(**kwargs)
+        _stage_model_cache[cache_key] = GeminiChat(**kwargs)
         log.info(
             "Stage-specific LLM cached: model=%s thinking_budget=%s max_retries=%s",
             effective_model,
@@ -4209,8 +4207,6 @@ def llm_plan_report_research(
         return structured_output(
             _REPORT_RESEARCH_PLAN_SCHEMA,
             method=method,
-            include_raw=True,
-            strict=True,
         )
 
     message = _invoke_with_openai_fallback(
@@ -4854,8 +4850,6 @@ def _invoke_report_document_contract(
             return structured_output(
                 structured_schema,
                 method=method,
-                include_raw=True,
-                strict=True,
             )
 
         message = _invoke_with_openai_fallback(

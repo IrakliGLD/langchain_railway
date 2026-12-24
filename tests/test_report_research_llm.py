@@ -145,8 +145,6 @@ def test_openai_report_research_planner_uses_configured_structured_output(
     )
     assert captured["structured_kwargs"] == {
         "method": method,
-        "include_raw": True,
-        "strict": True,
     }
 
 

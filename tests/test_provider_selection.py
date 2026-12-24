@@ -19,6 +19,7 @@ import pytest
 
 import config
 from core import llm, llm_runtime
+from tests.provider_wire import provider
 
 
 def test_provider_from_model_name_classifies_three_providers():
@@ -94,22 +95,23 @@ def test_report_stage_accessor_uses_dedicated_profile_without_changing_primary(
     assert llm.get_llm_for_stage() is primary
 
 
-def test_nvidia_factory_builds_chatopenai_with_base_url(monkeypatch):
+def test_nvidia_factory_calls_nvidia_with_its_own_settings(monkeypatch):
     # Make the test robust to suite import order: config may have been imported
     # by an earlier test file before NVIDIA_API_KEY was set, so pin the key on
     # the runtime module and reset the cached singleton.
     monkeypatch.setattr(llm_runtime, "NVIDIA_API_KEY", "test-nvidia-key")
     monkeypatch.setattr(llm_runtime, "_nvidia_llm", None)
 
-    client = llm_runtime.get_nvidia()
+    with provider() as sent:
+        llm_runtime.get_nvidia().invoke([("user", "question")])
 
-    model = getattr(client, "model_name", None) or getattr(client, "model", None)
-    assert model == config.NVIDIA_MODEL
-    base = str(getattr(client, "openai_api_base", "") or getattr(client, "base_url", ""))
-    assert "integrate.api.nvidia.com" in base
+    (request,) = sent
+    assert "integrate.api.nvidia.com" in request["url"]
+    assert request["headers"]["authorization"] == "Bearer test-nvidia-key"
+    assert request["body"]["model"] == config.NVIDIA_MODEL
     # Env-configurable output cap + sampling temperature are applied.
-    assert client.temperature == config.NVIDIA_TEMPERATURE
-    assert client.max_tokens == config.NVIDIA_MAX_TOKENS
+    assert request["body"]["temperature"] == config.NVIDIA_TEMPERATURE
+    assert request["body"]["max_completion_tokens"] == config.NVIDIA_MAX_TOKENS
 
 
 def test_nvidia_factory_requires_key(monkeypatch):
@@ -122,12 +124,12 @@ def test_nvidia_factory_requires_key(monkeypatch):
 def test_openai_reasoning_effort_uses_cache_safe_stage_clients(monkeypatch):
     captured = []
 
-    class _FakeChatOpenAI:
+    class _FakeOpenAIChat:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
             captured.append(kwargs)
 
-    monkeypatch.setattr(llm_runtime, "ChatOpenAI", _FakeChatOpenAI)
+    monkeypatch.setattr(llm_runtime, "OpenAIChat", _FakeOpenAIChat)
     monkeypatch.setattr(llm_runtime, "OPENAI_API_KEY", "test-openai-key")
     monkeypatch.setattr(llm_runtime, "OPENAI_MODEL", "gpt-5.6-terra")
     monkeypatch.setattr(llm_runtime, "_openai_reasoning_llms", {}, raising=False)
@@ -168,11 +170,11 @@ def test_openai_stage_resolver_forwards_reasoning_effort(monkeypatch):
 def test_report_openai_factory_uses_dedicated_worker_profile(monkeypatch):
     captured = {}
 
-    class _FakeChatOpenAI:
+    class _FakeOpenAIChat:
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    monkeypatch.setattr(llm_runtime, "ChatOpenAI", _FakeChatOpenAI)
+    monkeypatch.setattr(llm_runtime, "OpenAIChat", _FakeOpenAIChat)
     monkeypatch.setattr(llm_runtime, "REPORT_MODEL_TYPE", "openai")
     monkeypatch.setattr(llm_runtime, "REPORT_MODEL", "gpt-5.6-terra")
     monkeypatch.setattr(llm_runtime, "REPORT_MAX_OUTPUT_TOKENS", 8192)
@@ -183,7 +185,7 @@ def test_report_openai_factory_uses_dedicated_worker_profile(monkeypatch):
 
     client = llm_runtime.get_report()
 
-    assert isinstance(client, _FakeChatOpenAI)
+    assert isinstance(client, _FakeOpenAIChat)
     assert captured == {
         "model": "gpt-5.6-terra",
         "openai_api_key": "report-openai-key",
@@ -204,7 +206,7 @@ def test_report_gemini_factory_uses_same_report_contract(monkeypatch):
 
     monkeypatch.setattr(
         llm_runtime,
-        "ChatGoogleGenerativeAI",
+        "GeminiChat",
         _FakeGemini,
     )
     monkeypatch.setattr(llm_runtime, "REPORT_MODEL_TYPE", "gemini")
@@ -221,9 +223,8 @@ def test_report_gemini_factory_uses_same_report_contract(monkeypatch):
     assert captured == {
         "model": "gemini-3.6-flash",
         "google_api_key": "report-google-key",
-        "convert_system_message_to_human": True,
         "max_output_tokens": 8192,
-        "timeout": 300,
+        "request_timeout": 300,
         "max_retries": 1,
         "thinking_level": "high",
     }
@@ -232,11 +233,11 @@ def test_report_gemini_factory_uses_same_report_contract(monkeypatch):
 def test_report_nvidia_factory_keeps_nvidia_endpoint_and_key(monkeypatch):
     captured = {}
 
-    class _FakeChatOpenAI:
+    class _FakeOpenAIChat:
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    monkeypatch.setattr(llm_runtime, "ChatOpenAI", _FakeChatOpenAI)
+    monkeypatch.setattr(llm_runtime, "OpenAIChat", _FakeOpenAIChat)
     monkeypatch.setattr(llm_runtime, "REPORT_MODEL_TYPE", "nvidia")
     monkeypatch.setattr(
         llm_runtime,
@@ -256,7 +257,7 @@ def test_report_nvidia_factory_keeps_nvidia_endpoint_and_key(monkeypatch):
 
     client = llm_runtime.get_report()
 
-    assert isinstance(client, _FakeChatOpenAI)
+    assert isinstance(client, _FakeOpenAIChat)
     assert captured == {
         "model": "nvidia/nemotron-3-super-120b-a12b",
         "openai_api_key": "report-nvidia-key",
@@ -390,7 +391,7 @@ def test_qwen_client_is_built_from_env_without_reasoning_effort(monkeypatch):
             captured.update(kwargs)
 
     monkeypatch.setattr(llm_runtime, "_qwen_llm", None)
-    monkeypatch.setattr(llm_runtime, "ChatOpenAI", _Client)
+    monkeypatch.setattr(llm_runtime, "OpenAIChat", _Client)
     monkeypatch.setattr(llm_runtime, "QWEN_API_KEY", "test-qwen-key")
     monkeypatch.setattr(
         llm_runtime, "QWEN_BASE_URL", "https://example.invalid/compatible/v1"

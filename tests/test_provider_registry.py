@@ -88,19 +88,15 @@ def test_registry_is_single_source_of_truth():
 
 def test_nvidia_timeout_env_bounds_client_and_drops_retries(monkeypatch):
     """2026-07-08 glm-5.2 incident: NVIDIA_TIMEOUT_SECONDS must bound the call
-    and force max_retries=1 (retrying a timeout on a slow model multiplies the
+    and must not be retried (retrying a timeout on a slow model multiplies the
     wait before the OpenAI fallback can fire). Unset keeps prior behavior."""
     from core import llm_runtime
+    from tests.provider_wire import provider
 
-    monkeypatch.setattr(llm_runtime, "_nvidia_llm", None)
     monkeypatch.setattr(llm_runtime, "NVIDIA_API_KEY", "test-key")
-    monkeypatch.setattr(llm_runtime, "NVIDIA_TIMEOUT_SECONDS", 90.0)
-    bounded = llm_runtime.get_nvidia()
-    assert bounded.request_timeout == 90.0
-    assert bounded.max_retries == 0
-
-    monkeypatch.setattr(llm_runtime, "_nvidia_llm", None)
-    monkeypatch.setattr(llm_runtime, "NVIDIA_TIMEOUT_SECONDS", None)
-    unbounded = llm_runtime.get_nvidia()
-    assert unbounded.request_timeout is None
-    assert unbounded.max_retries == 0
+    for seconds in (90.0, None):
+        monkeypatch.setattr(llm_runtime, "_nvidia_llm", None)
+        monkeypatch.setattr(llm_runtime, "NVIDIA_TIMEOUT_SECONDS", seconds)
+        with provider("timeout") as sent, pytest.raises(Exception, match="timed out"):
+            llm_runtime.get_nvidia().invoke([("user", "question")])
+        assert [request["timeout"] for request in sent] == [seconds]

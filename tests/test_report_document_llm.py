@@ -163,8 +163,6 @@ def test_document_writer_uses_one_dedicated_report_call_without_fallback(
     assert captured["cache_token"] == "document-cache"
     assert captured["structured_kwargs"] == {
         "method": "json_schema",
-        "include_raw": True,
-        "strict": True,
     }
     assert {
         "contract_version",
@@ -399,8 +397,6 @@ def test_document_repair_receives_only_rejected_sections_and_no_fallback(
     )
     assert captured["structured_kwargs"] == {
         "method": "json_schema",
-        "include_raw": True,
-        "strict": True,
     }
     assert isinstance(captured["structured_schema"], dict)
     system, user = captured["messages"]

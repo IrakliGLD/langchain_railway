@@ -170,7 +170,7 @@ def finish_provider_attempt(
 
 # Exception type names that identify a locally-enforced client timeout across
 # the SDKs in use (openai/httpx/google-genai/stdlib). Matched against the
-# error and its __cause__ chain because langchain wraps SDK errors.
+# error and its __cause__ chain because SDKs wrap transport errors.
 _TIMEOUT_ERROR_TYPE_NAMES = frozenset({
     "apitimeouterror",       # openai.APITimeoutError
     "timeoutexception",      # httpx.TimeoutException

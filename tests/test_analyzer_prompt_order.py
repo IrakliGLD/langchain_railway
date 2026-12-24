@@ -741,8 +741,9 @@ def test_disabled_explicit_cache_preserves_the_historical_message_shape():
     assert stable_prefix == ""
 
 
-def test_langchain_serializes_the_explicit_breakpoint_and_request_policy():
-    from langchain_openai import ChatOpenAI
+def test_the_client_sends_the_explicit_breakpoint_and_request_policy():
+    from core.provider_clients import OpenAIChat
+    from tests.provider_wire import provider
 
     messages = [
         ("system", "system rules"),
@@ -758,13 +759,15 @@ def test_langchain_serializes_the_explicit_breakpoint_and_request_policy():
             ],
         ),
     ]
-    client = ChatOpenAI(model="gpt-5.6-terra", api_key="test")
+    client = OpenAIChat(model="gpt-5.6-terra", openai_api_key="test")
 
-    payload = client._get_request_payload(
-        messages,
-        prompt_cache_key="enai-analyzer-test",
-        prompt_cache_options={"mode": "explicit", "ttl": "30m"},
-    )
+    with provider() as sent:
+        client.invoke(
+            messages,
+            prompt_cache_key="enai-analyzer-test",
+            prompt_cache_options={"mode": "explicit", "ttl": "30m"},
+        )
+    payload = sent[0]["body"]
 
     assert payload["prompt_cache_key"] == "enai-analyzer-test"
     assert payload["prompt_cache_options"] == {"mode": "explicit", "ttl": "30m"}

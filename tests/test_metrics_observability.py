@@ -397,7 +397,7 @@ def test_cached_prompt_tokens_are_extracted_from_both_provider_shapes():
 def test_cache_write_tokens_are_extracted_alongside_reads():
     """A read alone cannot establish a saving; the write is priced differently.
 
-    ``langchain-openai`` reports the write as ``input_token_details.cache_creation``
+    The OpenAI client reports the write as ``input_token_details.cache_creation``
     (chat_models/base.py); Anthropic uses ``cache_creation_input_tokens``.
     """
 

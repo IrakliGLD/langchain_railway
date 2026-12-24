@@ -17,9 +17,6 @@ import threading as _threading
 import time as _time
 from typing import Optional
 
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_openai import ChatOpenAI
-
 from config import (
     GEMINI_MODEL,
     GEMINI_TIMEOUT_SECONDS,
@@ -49,6 +46,7 @@ from config import (
     REPORT_TIMEOUT_SECONDS,
     REQUEST_CLEANUP_ALLOWANCE_MS,
 )
+from core.provider_clients import GeminiChat, OpenAIChat
 
 log = logging.getLogger("Enai")
 
@@ -112,7 +110,7 @@ def _extract_cache_write_tokens(message) -> int:
 
     A cache read and a cache write are priced differently, so ``cached_tokens
     > 0`` on its own does not establish a saving — the write that produced it
-    has to be counted too. ``langchain-openai`` surfaces this as
+    has to be counted too. The OpenAI client reports it as
     ``input_token_details.cache_creation``; Anthropic reports
     ``cache_creation_input_tokens``. Unreported reads as 0, same honest
     ambiguity as the read side.
@@ -437,29 +435,25 @@ class LLMResponseCache:
 
 _gemini_llm = None
 _openai_llm = None
-_openai_reasoning_llms: dict[tuple[str, str, float | None], ChatOpenAI] = {}
+_openai_reasoning_llms: dict[tuple[str, str, float | None], OpenAIChat] = {}
 _nvidia_llm = None
 _qwen_llm = None
 _report_llm = None
 _report_fallback_llm = None
 
 
-def get_gemini() -> ChatGoogleGenerativeAI:
+def get_gemini() -> GeminiChat:
     """Get cached Gemini LLM instance (singleton pattern).
-
-    Note: convert_system_message_to_human=True is required because Gemini
-    doesn't natively support SystemMessages in the LangChain interface.
 
     Retry configuration: max_retries=1 to prevent quota exhaustion from
     aggressive retry behavior (default is 6 retries with exponential backoff).
     """
     global _gemini_llm
     if _gemini_llm is None:
-        _gemini_llm = ChatGoogleGenerativeAI(
+        _gemini_llm = GeminiChat(
             model=GEMINI_MODEL,
             google_api_key=GOOGLE_API_KEY,
             temperature=0,
-            convert_system_message_to_human=True,
             max_retries=1,  # attempts includes the first call: no SDK retry
             request_timeout=max(0.001, float(GEMINI_TIMEOUT_SECONDS or 120.0)),
         )
@@ -467,7 +461,7 @@ def get_gemini() -> ChatGoogleGenerativeAI:
     return _gemini_llm
 
 
-def get_openai(*, reasoning_effort: str | None = None) -> ChatOpenAI:
+def get_openai(*, reasoning_effort: str | None = None) -> OpenAIChat:
     """Get cached OpenAI LLM instance (singleton pattern).
 
     A configured reasoning effort uses a dedicated cache entry so router and
@@ -492,7 +486,7 @@ def get_openai(*, reasoning_effort: str | None = None) -> ChatOpenAI:
         )
         if OPENAI_TIMEOUT_SECONDS:
             client_kwargs["request_timeout"] = OPENAI_TIMEOUT_SECONDS
-        client = ChatOpenAI(**client_kwargs)
+        client = OpenAIChat(**client_kwargs)
         _openai_reasoning_llms[cache_key] = client
         log.info(
             "OpenAI reasoning LLM instance cached "
@@ -516,7 +510,7 @@ def get_openai(*, reasoning_effort: str | None = None) -> ChatOpenAI:
             # fails over once instead of multiplying the wait.
             client_kwargs["request_timeout"] = OPENAI_TIMEOUT_SECONDS
             client_kwargs["max_retries"] = 0
-        _openai_llm = ChatOpenAI(**client_kwargs)
+        _openai_llm = OpenAIChat(**client_kwargs)
         log.info(
             "✅ OpenAI LLM instance cached (timeout=%s, max_retries=%s)",
             OPENAI_TIMEOUT_SECONDS or "request-deadline-bound",
@@ -525,11 +519,11 @@ def get_openai(*, reasoning_effort: str | None = None) -> ChatOpenAI:
     return _openai_llm
 
 
-def get_qwen() -> ChatOpenAI:
+def get_qwen() -> OpenAIChat:
     """Get cached Qwen LLM instance (singleton pattern).
 
     qwencloud exposes an OpenAI-compatible API, so it is driven through
-    ``ChatOpenAI`` with a custom ``base_url`` — the same shape as
+    ``OpenAIChat`` with a custom ``base_url`` — the same shape as
     ``get_nvidia()``, but under its own provider key so cost attribution and the
     circuit breaker do not merge with NVIDIA's.
 
@@ -561,7 +555,7 @@ def get_qwen() -> ChatOpenAI:
             client_kwargs["max_tokens"] = QWEN_MAX_TOKENS
         if QWEN_TIMEOUT_SECONDS:
             client_kwargs["request_timeout"] = QWEN_TIMEOUT_SECONDS
-        _qwen_llm = ChatOpenAI(**client_kwargs)
+        _qwen_llm = OpenAIChat(**client_kwargs)
         log.info(
             "✅ Qwen LLM instance cached (model=%s, max_tokens=%s, "
             "temperature=%s, timeout=%s)",
@@ -573,11 +567,11 @@ def get_qwen() -> ChatOpenAI:
     return _qwen_llm
 
 
-def get_nvidia() -> ChatOpenAI:
+def get_nvidia() -> OpenAIChat:
     """Get cached NVIDIA LLM instance (singleton pattern).
 
     build.nvidia.com exposes an OpenAI-compatible API, so it is driven through
-    ``ChatOpenAI`` — identical to ``get_openai()`` except for the custom
+    ``OpenAIChat`` — identical to ``get_openai()`` except for the custom
     ``base_url``. The model id (e.g. ``openai/gpt-oss-120b``), key, and base URL
     all come from env (NVIDIA_MODEL / NVIDIA_API_KEY / NVIDIA_BASE_URL).
 
@@ -602,7 +596,7 @@ def get_nvidia() -> ChatOpenAI:
             # NVIDIA_TIMEOUT_SECONDS comment in config.py).
             client_kwargs["request_timeout"] = NVIDIA_TIMEOUT_SECONDS
             client_kwargs["max_retries"] = 0
-        _nvidia_llm = ChatOpenAI(**client_kwargs)
+        _nvidia_llm = OpenAIChat(**client_kwargs)
         log.info(
             "✅ NVIDIA LLM instance cached (model=%s, max_tokens=%s, temperature=%s, timeout=%s, max_retries=%s)",
             NVIDIA_MODEL,
@@ -625,7 +619,7 @@ def _build_report_client(model_type: str, model: str, *, role: str):
 
     common_output = {
         "max_output_tokens": REPORT_MAX_OUTPUT_TOKENS,
-        "timeout": REPORT_TIMEOUT_SECONDS,
+        "request_timeout": REPORT_TIMEOUT_SECONDS,
     }
     if model_type == "gemini":
         if not GOOGLE_API_KEY:
@@ -635,13 +629,12 @@ def _build_report_client(model_type: str, model: str, *, role: str):
         client_kwargs = {
             "model": model,
             "google_api_key": GOOGLE_API_KEY,
-            "convert_system_message_to_human": True,
             **common_output,
             "max_retries": 1,
         }
         if REPORT_REASONING_EFFORT:
             client_kwargs["thinking_level"] = REPORT_REASONING_EFFORT
-        client = ChatGoogleGenerativeAI(**client_kwargs)
+        client = GeminiChat(**client_kwargs)
     elif model_type in {"openai", "nvidia", "qwen"}:
         api_key = {
             "openai": OPENAI_API_KEY,
@@ -672,7 +665,7 @@ def _build_report_client(model_type: str, model: str, *, role: str):
             client_kwargs["base_url"] = NVIDIA_BASE_URL
         if REPORT_REASONING_EFFORT:
             client_kwargs["reasoning_effort"] = REPORT_REASONING_EFFORT
-        client = ChatOpenAI(**client_kwargs)
+        client = OpenAIChat(**client_kwargs)
     else:
         raise RuntimeError(
             f"Invalid {role} provider. Expected one of: gemini, openai, nvidia, qwen"
