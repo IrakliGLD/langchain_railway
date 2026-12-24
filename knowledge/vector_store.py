@@ -660,11 +660,17 @@ def apply_document_diversity(
     *,
     top_k: int,
     candidate_scores: dict[str, float],
+    max_per_document: int | None = None,
 ) -> List[VectorChunkRecord]:
+    """Pick ``top_k`` ranked candidates, with a limit per document and section.
+
+    ``VECTOR_KNOWLEDGE_DIVERSITY_SCORE_TOLERANCE`` is on the scale of cosine
+    similarity, so a caller with other scores sets ``max_per_document`` itself.
+    """
     if len(candidates) < top_k or top_k <= 1:
         return candidates[:top_k]
 
-    max_per_document = max(1, VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT)
+    max_per_document = max(1, max_per_document or VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT)
     max_per_section = max(1, VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_SECTION)
     best_score = max(candidate_scores.values())
     diversity_floor = (
@@ -1140,9 +1146,10 @@ class KnowledgeVectorStore:
         self,
         pairs: List[Tuple[str, str]],
     ) -> List[VectorChunkRecord]:
-        """Fetch chunks by ``(document_id, article_number)`` — used for
+        """Fetch chunks by ``(document, article_number)`` — used for
         one-hop reference expansion (Phase B.3 of the cross-reference
-        plan).
+        plan). A document is given by its id, or by its ``source_key``
+        when the text of another document cites it by name.
 
         Backed by ``idx_knowledge_chunks_article`` (partial index over
         non-empty ``article_number``) so the lookup is O(log n) regardless
@@ -1184,7 +1191,7 @@ class KnowledgeVectorStore:
 
         sql = text(
             f"""
-            with wanted (document_id, article_number) as (
+            with wanted (document, article_number) as (
                 values {values_clause}
             )
             select
@@ -1212,7 +1219,7 @@ class KnowledgeVectorStore:
             from {self.schema}.document_chunks c
             join {self.schema}.documents d on d.id = c.document_id
             join wanted w
-              on cast(w.document_id as uuid) = c.document_id
+              on w.document in (cast(d.id as text), d.logical_key)
              and w.article_number = c.article_number
             where {VISIBLE}
               and c.article_number <> ''

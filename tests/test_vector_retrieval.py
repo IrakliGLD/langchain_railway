@@ -1,4 +1,5 @@
 import os
+import re
 
 import pytest
 
@@ -45,6 +46,7 @@ from knowledge.vector_retrieval import (
     get_hybrid_retrieval_mode,
     pack_vector_knowledge_for_prompt,
     resolve_adjacent_chunks,
+    resolve_paragraph_chunks,
     resolve_reference_chunks,
     retrieve_vector_knowledge,
 )
@@ -268,6 +270,28 @@ def test_reciprocal_rank_fusion_is_deterministic_and_deduplicated():
     assert fused[0].similarity_score == 0.80
 
 
+def test_fusion_does_not_drop_a_better_ranked_chunk_for_one_of_another_document():
+    """Both arms are ranked already. The limit per document compares similarity
+    scores; on the far smaller fusion scores it applied to every chunk, so the
+    first match by words gave way to the last ones of other documents."""
+    dense = [_hybrid_chunk(f"{doc}{n}", doc, similarity=0.9) for n in range(3) for doc in ("a", "b", "c")]
+    best_by_words = _hybrid_chunk("a9", "a", similarity=None)
+
+    fused = _reciprocal_rank_fusion(dense, [best_by_words, *dense[:3]], top_k=9, rrf_k=60)
+
+    assert "a9" in [chunk.id for chunk in fused]
+    assert "c2" not in [chunk.id for chunk in fused]
+
+
+def test_fusion_still_takes_one_chunk_of_each_article_first():
+    def of_article(chunk_id, article):
+        return _hybrid_chunk(chunk_id, "a", similarity=0.9).model_copy(update={"section_path": article})
+
+    ranked = [of_article("a1", "Article 1"), of_article("a2", "Article 1"), of_article("a3", "Article 2")]
+
+    assert [chunk.id for chunk in _reciprocal_rank_fusion(ranked, ranked, top_k=2, rrf_k=60)] == ["a1", "a3"]
+
+
 def test_hybrid_off_does_not_call_lexical_search(monkeypatch):
     class OffStore(FakeStore):
         def search_lexical_chunks(self, **kwargs):
@@ -378,7 +402,7 @@ def test_hybrid_on_returns_fused_chunks(monkeypatch):
     assert bundle.strategy is RetrievalStrategy.hybrid
     assert (
         bundle.strategy_version
-        is RetrievalStrategyVersion.postgres_fts_rrf_v1
+        is RetrievalStrategyVersion.postgres_fts_rrf_v2
     )
     assert bundle.hybrid_diagnostics is not None
     assert bundle.hybrid_diagnostics.cutover_applied is True
@@ -414,7 +438,7 @@ def test_hybrid_on_can_return_lexical_only_matches(monkeypatch):
     assert bundle.strategy is RetrievalStrategy.hybrid
     assert (
         bundle.strategy_version
-        is RetrievalStrategyVersion.postgres_fts_rrf_v1
+        is RetrievalStrategyVersion.postgres_fts_rrf_v2
     )
 
 
@@ -2248,7 +2272,7 @@ def test_each_cited_paragraph_starts_before_any_of_them_continues():
     )
     citing = _primary_with_refs(chunk_id="p", refs=[_cites("14", "1"), _cites("14", "2")])
 
-    assert _resolved_ids([citing], stored) == ["14/0", "14/3", "14/1"]
+    assert _resolved_ids([citing], stored) == ["14/0", "14/3", "14/1", "14/2"]
 
 
 def test_an_article_without_the_cited_paragraph_is_read_from_its_start():
@@ -2267,6 +2291,287 @@ def test_a_long_article_does_not_reduce_what_another_article_gives():
     ids = _resolved_ids([citing], long_article + short_article)
 
     assert ids == ["3/49", "3/0", "3/1", "14/0", "14/1"]
+
+
+def _in_document(chunk: VectorChunkRecord, key: str, **changes) -> VectorChunkRecord:
+    """The chunk as part of the document with this name. The database id differs from the name."""
+    return chunk.model_copy(update={"document_id": f"id-{key}", "source_key": key, "id": f"{key}:{chunk.id}", **changes})
+
+
+class _LibraryStore:
+    """Finds articles by the id or the name of a document, like the database."""
+
+    def __init__(self, stored):
+        self._stored = stored
+        self.pairs: list[tuple[str, str]] = []
+
+    def fetch_chunks_by_article(self, pairs):
+        self.pairs = list(pairs)
+        return [
+            chunk
+            for chunk in self._stored
+            if {(chunk.document_id, chunk.article_number), (chunk.source_key, chunk.article_number)} & set(pairs)
+        ]
+
+
+def _citing_text(text: str, key: str = "transitory_market_rules") -> VectorChunkRecord:
+    """A chunk with the references that the chunker stores for its text."""
+    from knowledge.vector_reference_parser import parse_outgoing_references
+
+    chunk = _primary_with_refs(chunk_id="citing", refs=parse_outgoing_references(text))
+    return _in_document(chunk, key, text_content=text)
+
+
+def test_a_reference_into_another_document_is_followed_there():
+    """Article 10.2 of the Transitory Rules names the sellers on the exchange only by citing the Concept."""
+    concept = [_in_document(chunk, "market_concept_design") for chunk in _article("17(4)", *_FIVE_PARAGRAPHS)]
+    citing = _citing_text("გამყიდველებს წარმოადგენენ კონცეფციის 17⁴ მუხლის მე-4 პუნქტით განსაზღვრული პირები.")
+
+    resolved = resolve_reference_chunks(_bundle([citing]), store=_LibraryStore(concept))
+
+    assert [chunk.id for chunk in resolved][:1] == ["market_concept_design:17(4)/3"]
+
+
+def test_a_reference_into_another_document_does_not_bring_the_same_article_of_this_one():
+    own = [_in_document(chunk, "market_concept_design") for chunk in _article("23", "**პუნქტი 1.** კონცეფციის წესი.")]
+    law = [_in_document(chunk, "law_on_energy_and_water_supply") for chunk in _article("23", "**პუნქტი 1.** კანონის წესი.")]
+    citing = _citing_text(
+        "„ენერგეტიკისა და წყალმომარაგების შესახებ“ საქართველოს კანონის 23-ე მუხლის შესაბამისად.", "market_concept_design"
+    )
+
+    resolved = resolve_reference_chunks(_bundle([citing]), store=_LibraryStore(own + law))
+
+    assert [chunk.source_key for chunk in resolved] == ["law_on_energy_and_water_supply"]
+
+
+def test_a_reference_into_a_law_that_the_library_does_not_have_brings_nothing():
+    own = [_in_document(chunk, "transitory_market_rules") for chunk in _article("23", "**პუნქტი 1.** წესი.")]
+    citing = _citing_text("„ელექტროენერგეტიკისა და ბუნებრივი გაზის შესახებ“ საქართველოს კანონის 23-ე მუხლის მიხედვით.")
+
+    assert resolve_reference_chunks(_bundle([citing]), store=_LibraryStore(own)) == []
+
+
+def test_one_text_may_cite_the_same_article_of_two_documents():
+    own = [_in_document(chunk, "transitory_market_rules") for chunk in _article("5", "**პუნქტი 1.** წესი.")]
+    concept = [_in_document(chunk, "market_concept_design") for chunk in _article("5", "**პუნქტი 1.** კონცეფცია.")]
+    citing = _citing_text("კონცეფციის მე-5 მუხლის და ამ წესების მე-5 მუხლის მიხედვით.")
+
+    resolved = resolve_reference_chunks(_bundle([citing]), store=_LibraryStore(own + concept))
+
+    assert {chunk.source_key for chunk in resolved} == {"transitory_market_rules", "market_concept_design"}
+
+
+def test_an_inserted_article_of_another_document_is_found_when_it_is_cited_with_a_dot():
+    """The Transitory Rules write both ``17⁴`` and ``17.4`` for the same article of the Concept."""
+    concept = [_in_document(chunk, "market_concept_design") for chunk in _article("17(4)", *_FIVE_PARAGRAPHS)]
+    citing = _citing_text("კონცეფციის 17.4 მუხლის მე-4 პუნქტით გათვალისწინებული შემთხვევა.")
+
+    resolved = resolve_reference_chunks(_bundle([citing]), store=_LibraryStore(concept))
+
+    assert [chunk.id for chunk in resolved][:1] == ["market_concept_design:17(4)/3"]
+
+
+def test_a_chunk_cited_from_two_documents_comes_once():
+    concept = [_in_document(chunk, "market_concept_design") for chunk in _article("17(4)", "**პუნქტი 1.** წესი.")]
+    from_rules = _citing_text("კონცეფციის 17⁴ მუხლით.")
+    from_concept = _citing_text("ამ კონცეფციის 17⁴ მუხლით.", "market_concept_design")
+
+    resolved = resolve_reference_chunks(_bundle([from_rules, from_concept]), store=_LibraryStore(concept))
+
+    assert [chunk.id for chunk in resolved] == ["market_concept_design:17(4)/0"]
+
+
+def test_pack_ranks_an_article_of_another_document_by_the_chunk_that_cites_it(monkeypatch):
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    concept = [_in_document(chunk, "market_concept_design") for chunk in _article("17(4)", "**პუნქტი 1.** კონცეფცია.")]
+    own = [_in_document(chunk, "transitory_market_rules") for chunk in _article("9", "**პუნქტი 1.** წესი.")]
+    best = _citing_text("კონცეფციის 17⁴ მუხლით.")
+    weak = _citing_text("ამ წესების მე-9 მუხლით.").model_copy(update={"id": "weak", "chunk_index": 7, "similarity_score": 0.4})
+
+    packed = pack_vector_knowledge_for_prompt(_bundle_with_references(primary=[weak, best], references=own + concept))
+
+    assert "მუხლი 17(4)" in packed.headers[2]
+    assert "მუხლი 9" in packed.headers[3]
+
+
+def test_a_cited_paragraph_comes_whole():
+    """The list of sellers takes more chunks than an article gives otherwise."""
+    items = [f"{letter}) პირი;" for letter in "აბგდ"]
+    stored = _article("14", "**პუნქტი 1.** წესი.", "**პუნქტი 2.** უფლება აქვთ:", *items, "**პუნქტი 3.** წესი.")
+
+    ids = _resolved_ids([_primary_with_refs(chunk_id="p", refs=[_cites("14", "2")])], stored)
+
+    assert ids == ["14/1", "14/2", "14/3", "14/4", "14/5"]
+
+
+def test_a_very_long_cited_paragraph_is_cut_off():
+    from knowledge.vector_retrieval import WHOLE_PARAGRAPH_LIMIT
+
+    stored = _article("2", "**პუნქტი 1.** ტერმინები:", *(f"{number}) ტერმინი;" for number in range(1, 46)))
+
+    ids = _resolved_ids([_primary_with_refs(chunk_id="p", refs=[_cites("2", "1")])], stored)
+
+    assert ids == [f"2/{position}" for position in range(WHOLE_PARAGRAPH_LIMIT)]
+
+
+# ---------------------------------------------------------------------------
+# The rest of a paragraph that was found
+# ---------------------------------------------------------------------------
+
+
+class _IndexStore:
+    def __init__(self, stored):
+        self._stored = stored
+        self.calls = 0
+
+    def fetch_chunks_by_index(self, pairs):
+        self.calls += 1
+        return [chunk for chunk in self._stored if (chunk.document_id, chunk.chunk_index) in set(pairs)][::-1]
+
+
+def _rest_of_paragraph(found: list[VectorChunkRecord], stored: list[VectorChunkRecord]) -> list[str]:
+    store = _IndexStore(stored)
+    ids = [chunk.id for chunk in resolve_paragraph_chunks(_bundle(found), store=store)]
+    assert store.calls == 1
+    return ids
+
+
+_LONG_LIST = _article(
+    "3",
+    "**პუნქტი 2.** წესი.",
+    "**პუნქტი 3.** წესი.",
+    "**პუნქტი 4.** რეგისტრაციისათვის წარმოდგენილი უნდა იქნეს:",
+    "ა) განაცხადი;",
+    "ბ) ამონაწერი;",
+    "გ) თანხმობა;",
+    "დ) გარანტია.\n\n**პუნქტი 5.** წესი.",
+    "**პუნქტი 6.** წესი.",
+)
+
+
+@pytest.mark.parametrize(
+    "found, rest",
+    [
+        (2, [3, 4, 5, 6]),
+        # The middle of the list also brings the words that say what is listed.
+        (4, [2, 3, 5, 6]),
+        # These two are not part of a longer paragraph.
+        (0, []),
+        (7, []),
+    ],
+)
+def test_a_found_paragraph_comes_whole(found, rest):
+    assert _rest_of_paragraph([_LONG_LIST[found]], _LONG_LIST) == [f"3/{position}" for position in rest]
+
+
+def test_chunks_that_were_found_are_not_brought_again():
+    assert _rest_of_paragraph([_LONG_LIST[4], _LONG_LIST[2]], _LONG_LIST) == ["3/3", "3/5", "3/6"]
+
+
+def test_the_rest_of_a_paragraph_whose_start_is_repeated_comes_too():
+    """A chunk repeats the end of the one before it, here the first words of paragraph 7."""
+    stored = _article(
+        "17",
+        "**პუნქტი 6.** წესი.\n\n**პუნქტი 7.** უფლება აქვთ:",
+        "**პუნქტი 7.** უფლება აქვთ:\n\nა) პირველს;",
+        "ა) პირველს;\n\nბ) მეორეს;",
+        "ბ) მეორეს;\n\nგ) მესამეს.",
+        "**პუნქტი 8.** წესი.",
+    )
+
+    assert _rest_of_paragraph([stored[0]], stored) == ["17/1", "17/2", "17/3"]
+
+
+def test_nothing_of_a_paragraph_that_is_too_long_to_come_whole():
+    stored = _article("2", "**პუნქტი 1.** ტერმინები:", *(f"{number}) ტერმინი;" for number in range(1, 46)))
+
+    assert _rest_of_paragraph([stored[20]], stored) == []
+
+
+def test_a_paragraph_ends_with_its_article():
+    first = _article("3", "**პუნქტი 1.** ჩამონათვალი:", "ა) პირველი;")
+    second = _article("4", "ტექსტი პუნქტების გარეშე.", "გაგრძელება.", first_index=102)
+
+    assert _rest_of_paragraph([first[0]], first + second) == ["3/1"]
+
+
+def test_only_a_chunk_of_an_article_has_a_rest():
+    store = _IndexStore([])
+
+    assert resolve_paragraph_chunks(_bundle([_make_chunk(chunk_id="intro", chunk_index=5)]), store=store) == []
+    assert resolve_paragraph_chunks(_bundle([]), store=store) == []
+    assert store.calls == 0
+
+
+def test_a_failed_lookup_of_the_rest_leaves_the_answer_with_what_was_found():
+    class _ExplodingStore:
+        def fetch_chunks_by_index(self, pairs):
+            raise RuntimeError("db down")
+
+    assert resolve_paragraph_chunks(_bundle([_LONG_LIST[2]]), store=_ExplodingStore()) == []
+
+
+@pytest.mark.parametrize("mode, expected", [("off", []), ("shadow", ["3/3"]), ("on", ["3/3"])])
+def test_the_rest_of_a_paragraph_follows_the_setting_for_neighbours(monkeypatch, mode, expected):
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", mode)
+    stored = _article("3", "**პუნქტი 1.** წესი.", "**პუნქტი 2.** წესი.", "**პუნქტი 3.** ჩამონათვალი:", "ა) პირველი.")
+
+    class _Store(_IndexStore):
+        def search_chunks(self, **kwargs):
+            return [stored[2]]
+
+    bundle = retrieve_vector_knowledge(
+        "q", retrieval_mode=VectorKnowledgeMode.active, store=_Store(stored), embedding_provider=FakeEmbeddingProvider()
+    )
+
+    assert [chunk.id for chunk in bundle.paragraph_chunks] == expected
+    assert ("ა) პირველი." in pack_vector_knowledge_for_prompt(bundle).prompt) is (mode == "on")
+
+
+def test_pack_puts_the_rest_of_a_found_paragraph_before_references_and_other_neighbours(monkeypatch):
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    found = _LONG_LIST[2].model_copy(update={"similarity_score": None, "outgoing_refs": [_cites("14")]})
+    other = _article("20", *_FIVE_PARAGRAPHS[:3], first_index=300)
+    better = other[1].model_copy(update={"similarity_score": 0.9})
+    around = [_LONG_LIST[1], _LONG_LIST[3], other[0], other[2]]
+    bundle = _bundle_with_references(primary=[better, found], references=_article("14", "წესი."), adjacent=around)
+    bundle.paragraph_chunks = _LONG_LIST[3:7]
+
+    packed = pack_vector_knowledge_for_prompt(bundle)
+
+    order = [re.search(r"წესი\.$|\w\) \w+", part).group(0) for part in packed.prompt.split("\n\n[")[3:7]]
+    assert order == ["ა) განაცხადი", "ბ) ამონაწერი", "გ) თანხმობა", "დ) გარანტია"]
+    assert "| referenced" in packed.headers[6]
+    assert all("| adjacent" in header for header in packed.headers[7:])
+    assert len(packed.headers) == 10
+
+
+def test_pack_still_adds_a_reference_when_a_part_of_a_paragraph_does_not_fit(monkeypatch):
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    found = _LONG_LIST[2].model_copy(update={"similarity_score": 0.9, "outgoing_refs": [_cites("14")]})
+    too_long = _LONG_LIST[3].model_copy(update={"text_content": "ა) " + "განაცხადი " * 200})
+    bundle = _bundle_with_references(primary=[found], references=_article("14", "წესი."))
+    bundle.paragraph_chunks = [too_long]
+
+    packed = pack_vector_knowledge_for_prompt(bundle, max_chars=600)
+
+    assert "| referenced" in packed.headers[1]
+    assert packed.truncated and packed.dropped_expansion_count == 1
+
+
+def test_pack_never_repeats_a_chunk(monkeypatch):
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    stored = _article("14", *_FIVE_PARAGRAPHS[:3])
+    found = stored[0].model_copy(update={"similarity_score": 0.9, "outgoing_refs": [_cites("14", "2")]})
+
+    packed = pack_vector_knowledge_for_prompt(
+        _bundle_with_references(primary=[found], references=[stored[1]], adjacent=[stored[1]])
+    )
+
+    assert packed.prompt.count("წესი 2.") == 1
 
 
 def test_reference_order_follows_what_the_chunker_cuts_and_repeats():

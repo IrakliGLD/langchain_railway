@@ -287,7 +287,7 @@ def test_pipeline_traces_hybrid_shadow_disagreement(monkeypatch):
         "dense_cosine_rerank_v2"
     )
     assert hybrid_event["fused_strategy_version"] == (
-        "postgres_fts_rrf_v1"
+        "postgres_fts_rrf_v2"
     )
     assert hybrid_event["cutover_applied"] is False
     assert hybrid_event["dense_chunk_ids"] == ["chunk-dense"]

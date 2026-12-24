@@ -75,7 +75,7 @@ def test_hybrid_diagnostics_identify_the_fusion_strategy_version():
 
     assert (
         diagnostics.fused_strategy_version
-        is RetrievalStrategyVersion.postgres_fts_rrf_v1
+        is RetrievalStrategyVersion.postgres_fts_rrf_v2
     )
     with pytest.raises(ValidationError):
         HybridRetrievalDiagnostics(

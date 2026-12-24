@@ -2904,6 +2904,7 @@ def _run_vector_knowledge_stage(
                 "validated",
                 adjacency_mode=get_adjacency_mode(),
                 adjacent_chunk_count=len(bundle.adjacent_chunks),
+                paragraph_chunk_count=len(bundle.paragraph_chunks),
                 adjacent_sections=_adj_sections,
                 would_be_packed_chars=_adj_packed_chars,
             )

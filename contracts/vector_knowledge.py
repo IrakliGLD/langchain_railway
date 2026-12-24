@@ -46,7 +46,7 @@ class RetrievalStrategyVersion(str, Enum):
     legacy_unspecified = "legacy_unspecified"
     not_run_v1 = "not_run_v1"
     dense_cosine_rerank_v2 = "dense_cosine_rerank_v2"
-    postgres_fts_rrf_v1 = "postgres_fts_rrf_v1"
+    postgres_fts_rrf_v2 = "postgres_fts_rrf_v2"
 
 
 _EXPECTED_STRATEGY_VERSION = {
@@ -55,7 +55,7 @@ _EXPECTED_STRATEGY_VERSION = {
         RetrievalStrategyVersion.dense_cosine_rerank_v2
     ),
     RetrievalStrategy.hybrid: (
-        RetrievalStrategyVersion.postgres_fts_rrf_v1
+        RetrievalStrategyVersion.postgres_fts_rrf_v2
     ),
 }
 
@@ -171,15 +171,16 @@ class ChunkReference(BaseModel):
     decimal ``14.7 მუხლი``, ordinal-word ``პირველი პუნქტი``, English
     ``Article 14``, Russian ``Статья 14`` — into one canonical tuple
     keyed by ``(kind, number, sub_kind, sub_number)``. The resolver
-    (Phase B.3) matches that tuple against the citing chunk's same
-    document.
+    (Phase B.3) matches that tuple against the document that the text
+    names just before ``raw_text``, or the citing one if it names none.
 
     The doc-hint / external-doc-resolution fields are intentionally
-    absent: per the validated corpus audit, ``კოდექსი`` references are
-    rejected at parse time (external codes are not in our corpus and
-    would generate false positives if resolved against the citing
-    document), and ``ბაზრის წესების`` is treated as a same-document
-    anchor equivalent to ``ამ წესების``.
+    absent: the name is read from the chunk text when it is needed. Per
+    the validated corpus audit, ``კოდექსი`` references are rejected at
+    parse time (external codes are not in our corpus and would generate
+    false positives if resolved against the citing document), and
+    ``ბაზრის წესების`` is treated as a same-document anchor equivalent
+    to ``ამ წესების``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -248,7 +249,7 @@ class HybridRetrievalDiagnostics(BaseModel):
 
     mode: HybridRetrievalMode
     fused_strategy_version: RetrievalStrategyVersion = (
-        RetrievalStrategyVersion.postgres_fts_rrf_v1
+        RetrievalStrategyVersion.postgres_fts_rrf_v2
     )
     dense_chunk_ids: List[str] = Field(default_factory=list)
     lexical_chunk_ids: List[str] = Field(default_factory=list)
@@ -260,11 +261,11 @@ class HybridRetrievalDiagnostics(BaseModel):
     def _validate_cutover(self) -> "HybridRetrievalDiagnostics":
         if (
             self.fused_strategy_version
-            is not RetrievalStrategyVersion.postgres_fts_rrf_v1
+            is not RetrievalStrategyVersion.postgres_fts_rrf_v2
         ):
             raise ValueError(
                 "hybrid diagnostics require "
-                "fused_strategy_version=postgres_fts_rrf_v1"
+                "fused_strategy_version=postgres_fts_rrf_v2"
             )
         if self.mode is HybridRetrievalMode.off:
             raise ValueError(
@@ -349,6 +350,9 @@ class VectorKnowledgeBundle(BaseModel):
     # same document). Populated when ``VECTOR_ADJACENCY_MODE != "off"``.
     # Pack consumers ignore this field until A.3 cutover.
     adjacent_chunks: List[VectorChunkRecord] = Field(default_factory=list)
+    # The rest of each paragraph that a chunk in ``chunks`` has only a part of.
+    # Follows ``VECTOR_ADJACENCY_MODE`` too.
+    paragraph_chunks: List[VectorChunkRecord] = Field(default_factory=list)
     # Phase B.3 of the cross-reference plan: chunks resolved by following
     # each top-K chunk's ``outgoing_refs``.  Populated when
     # ``VECTOR_REFERENCE_EXPANSION_MODE != "off"``.  Pack consumers ignore
