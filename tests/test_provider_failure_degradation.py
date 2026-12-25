@@ -234,6 +234,17 @@ class TestConceptualListKeepsTheAnswer:
             answer + "\n\n- An application.\n- An extract."
         )
 
+    def test_answer_with_no_list_anywhere_is_shown_and_reported(self, caplog):
+        answer = "The sources name no documents."
+
+        with caplog.at_level(logging.WARNING, logger="Enai"):
+            assert self._shown(answer, []) == answer
+
+        assert any(
+            "Atomic list contract could not render" in record.getMessage()
+            for record in caplog.records
+        )
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

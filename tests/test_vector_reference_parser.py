@@ -32,6 +32,8 @@ import pytest
 
 from contracts.vector_knowledge import ChunkReferenceKind
 from knowledge.vector_reference_parser import (
+    LIBRARY_DOCUMENTS,
+    cited_document,
     parse_outgoing_references,
     parse_section_heading,
     reference_spans,
@@ -676,3 +678,41 @@ def test_a_long_run_of_numbers_is_read_once(item):
     assert parse_outgoing_references(item * 4000) == []
 
     assert time.perf_counter() - started < 3
+
+
+# ---------------------------------------------------------------------------
+# Which document a reference points into
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "before, document",
+    [
+        ("გამყიდველებს წარმოადგენენ კონცეფციის ", "market_concept_design"),
+        ("(გარდა კონცეფციის ", "market_concept_design"),
+        ("„ენერგეტიკისა და წყალმომარაგების შესახებ“ საქართველოს კანონის ", "law_on_energy_and_water_supply"),
+        ("„ენერგეტიკისა და წყალმომარაგების შესახებ”\nსაქართველოს კანონის ", "law_on_energy_and_water_supply"),
+        # Laws that the library does not have.
+        ("„ელექტროენერგეტიკისა და ბუნებრივი გაზის შესახებ“ საქართველოს კანონის ", None),
+        ("„ეროვნული მარეგულირებელი ორგანოების შესახებ“ საქართველოს კანონის ", None),
+        # The citing document itself.
+        ("ამ კონცეფციის ", ""),
+        ("ამ კანონის ", ""),
+        ("ამავე კანონის ", ""),
+        ("ამ წესების ", ""),
+        ("ბაზრის წესების ", ""),
+        ("", ""),
+        # A document named earlier in the sentence is not the one that is cited.
+        ("კონცეფციის თანახმად, აგრეთვე ", ""),
+    ],
+)
+def test_the_document_named_just_before_a_reference(before, document):
+    text = f"{before}მე-17 მუხლის მე-7 პუნქტით"
+
+    assert cited_document(text, len(before)) == document
+
+
+def test_the_named_documents_are_in_the_library():
+    from ingest_all_documents import DOCUMENTS
+
+    assert set(LIBRARY_DOCUMENTS) <= {spec.source_key for spec in DOCUMENTS}

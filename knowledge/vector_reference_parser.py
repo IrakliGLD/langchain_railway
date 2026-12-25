@@ -608,15 +608,46 @@ def parse_outgoing_references(text: str, *, preceding: str = "") -> List[ChunkRe
     return refs
 
 
+_CONCEPT = "market_concept_design"
+_LAWS = {"ენერგეტიკისა და წყალმომარაგების შესახებ": "law_on_energy_and_water_supply"}
+
+# The documents that others cite by name, as the ingestion register calls them.
+LIBRARY_DOCUMENTS = (_CONCEPT, *_LAWS.values())
+
+# ``კონცეფციის`` or ``„...“ საქართველოს კანონის``, just before a reference.
+_NAMED_DOCUMENT_RE = re.compile(
+    rf"(?P<own>\b(?:ამ|ამავე|წინამდებარე)\s+)?"
+    rf"(?:\bკონცეფცი{_KA_NOUN_SUFFIX}"
+    rf"|[„“\"](?P<law>[^„“”\"]+)[“”\"]\s+საქართველოს\s+კანონ{_KA_NOUN_SUFFIX})\s+$"
+)
+_NAME_WINDOW = 250  # chars before a reference that can hold the name of a law
+
+
+def cited_document(text: str, start: int) -> Optional[str]:
+    """Return the document that the reference at ``start`` points into.
+
+    ``""`` is the citing document itself. ``None`` is a law that the library
+    does not have, where the number would lead to an unrelated article.
+    """
+    named = _NAMED_DOCUMENT_RE.search(text[max(0, start - _NAME_WINDOW) : start])
+    if named is None or named.group("own"):
+        return ""
+    if named.group("law") is None:
+        return _CONCEPT
+    return _LAWS.get(" ".join(named.group("law").split()))
+
+
 # ---------------------------------------------------------------------------
 # Public surface
 # ---------------------------------------------------------------------------
 
 __all__ = [
+    "LIBRARY_DOCUMENTS",
     "PARAGRAPH_NUMBER",
     "REJECTION_WINDOW",
     "SectionHeadingInfo",
     "canonical_paragraph_number",
+    "cited_document",
     "parse_outgoing_references",
     "parse_section_heading",
     "reference_spans",

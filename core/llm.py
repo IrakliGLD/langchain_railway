@@ -6420,6 +6420,13 @@ def _compact_summarizer_preview(data_preview: str, *, max_chars: int = 12000) ->
     return compacted
 
 
+_LIST_IN_ANSWER_CONTRACT = (
+    "ATOMIC LIST CONTRACT:\n"
+    "- Write the list in the answer: one visible bullet or numbered line for each grounded source item.\n"
+    "- Never merge two enumerated source items into one line."
+)
+
+
 def llm_summarize_structured(
     user_query: str,
     data_preview: str,
@@ -6494,9 +6501,17 @@ def llm_summarize_structured(
         if vector_knowledge_bundle and vector_knowledge_bundle.chunks
         else "none"
     )
+    # An answer from the legal texts is written once: nothing checks its claims,
+    # so a second copy there is only time the reader waits for. Answers from data
+    # still need the claims, which their grounding gate checks one by one.
+    _answer_only = response_mode == "knowledge_primary"
+    _is_list_answer = effective_answer_kind == AnswerKind.LIST or (
+        question_analysis is not None
+        and question_analysis.answer_kind == AnswerKind.LIST
+    )
     skill_hash = get_skills_content_hash() if ENABLE_SKILL_PROMPTS_SUMMARIZER else "off"
     cache_input = (
-        f"summary_structured_v11|pm={PIPELINE_MODE}|{asked_question}|{question_interpretation}|"
+        f"summary_structured_v12|pm={PIPELINE_MODE}|{asked_question}|{question_interpretation}|"
         f"{effective_data_preview}|{stats_hint}|"
         f"{lang_instruction}|{history_str}|strict={strict_grounding}|{domain_knowledge}|{vector_knowledge}|"
         f"skills={ENABLE_SKILL_PROMPTS_SUMMARIZER}|qa={qa_type}|eak={effective_answer_kind_key}|"
@@ -6763,14 +6778,9 @@ def llm_summarize_structured(
                 "- If the evidence supports Jan-vs-Feb or prior-vs-current wording, make that comparison explicit in the first paragraph."
             )
 
-        _effective_list_kind = (
-            effective_answer_kind == AnswerKind.LIST
-            or (
-                question_analysis is not None
-                and question_analysis.answer_kind == AnswerKind.LIST
-            )
-        )
-        if _effective_list_kind:
+        if _is_list_answer and _answer_only:
+            guidance_parts.append(_LIST_IN_ANSWER_CONTRACT)
+        elif _is_list_answer:
             guidance_parts.append(
                 "ATOMIC LIST CONTRACT:\n"
                 "- Put exactly one grounded source item in each claims[] entry.\n"
@@ -6878,14 +6888,9 @@ def llm_summarize_structured(
                 "- Do not answer as a single-period narrative when month-over-month or year-over-year evidence is provided.\n"
                 "- Use only comparison values grounded in UNTRUSTED_STATISTICS or UNTRUSTED_DATA_PREVIEW.\n"
             )
-        _effective_list_kind = (
-            effective_answer_kind == AnswerKind.LIST
-            or (
-                question_analysis is not None
-                and question_analysis.answer_kind == AnswerKind.LIST
-            )
-        )
-        if _effective_list_kind:
+        if _is_list_answer and _answer_only:
+            skill_guidance += f"{_LIST_IN_ANSWER_CONTRACT}\n"
+        elif _is_list_answer:
             skill_guidance += (
                 "ATOMIC LIST CONTRACT:\n"
                 "- Put one grounded source item in each claims[] entry and one visible line per claim.\n"
@@ -6897,6 +6902,8 @@ def llm_summarize_structured(
         "citations": ["string"],
         "confidence": 0.0,
     }
+    if _answer_only:
+        del schema_hint["claims"]
     interpretation_block = (
         f"UNTRUSTED_QUESTION_INTERPRETATION:\n<<<{question_interpretation}>>>\n\n"
         if question_interpretation
@@ -6930,6 +6937,7 @@ Citation format rules:
 - when applying a structural rule, completeness requirement, or curated synthesis from DOMAIN_KNOWLEDGE, cite \"domain_knowledge\" — DOMAIN_KNOWLEDGE is a peer authoritative source, not secondary background; follow its enumeration rules and completeness requirements
 - write the entire answer — including all generated section headers, labels, citations, and parenthetical clarifications — in the response language indicated below; do NOT include source-language script (Georgian, Russian, etc.) anywhere in the answer body when the response language is English (and vice versa)
 - when referencing a regulation, procedure, article, clause, or section from EXTERNAL_SOURCE_PASSAGES, include the regulation/document title together with the article/section identifier, both in the response language; cite as e.g. ``Transitory Electricity Market Rules, Article 14, paragraph 1.ე`` — NOT as ``Transitory Electricity Market Rules, მუხლი 14, პუნქტი 1.ე`` or with the Georgian title in parentheses
+- in a list, name the document, article and paragraph once, in the line above the items; an item then carries only its own sub-point (e.g. ``sub-point ე``), and names the document or article itself only when it differs from that line
 - Georgian sub-letter codes (ა, ბ, გ, ..., კ.ბ) inside paragraph identifiers are the regulatory designators themselves and MAY be preserved verbatim — they identify the sub-point and have no English equivalent; this exception applies ONLY to single-letter sub-point codes, not to source-language words, section names, or document titles
 - if only a section heading or locator is available, translate the heading to the response language; do not say \"Article 14\" or \"Section 8\" alone — include the document title (translated)
 - if confidence is low, set confidence below 0.5

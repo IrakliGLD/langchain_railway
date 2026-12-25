@@ -2686,10 +2686,18 @@ def _apply_response_mode(ctx: QueryContext) -> None:
 
 
 def _select_vector_prompt_max_chars(ctx: QueryContext) -> int:
-    """Allocate retrieval context from the authoritative semantic route."""
+    """Allocate retrieval context from the authoritative semantic route.
+
+    An answer written from the legal texts gets the full space whatever the
+    question type, because a point that does not fit is missing from the answer.
+    An answer written from data uses the passages as background only. The route
+    is stored right after this stage; the same function decides it here.
+    """
 
     if not ctx.has_authoritative_question_analysis:
         return VECTOR_KNOWLEDGE_MAX_CHARS
+    if _derive_response_mode(ctx) == ResponseMode.KNOWLEDGE_PRIMARY:
+        return VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY
     analysis = ctx.question_analysis
     query_type = analysis.classification.query_type.value
     if query_type == "regulatory_procedure":
@@ -2904,6 +2912,7 @@ def _run_vector_knowledge_stage(
                 "validated",
                 adjacency_mode=get_adjacency_mode(),
                 adjacent_chunk_count=len(bundle.adjacent_chunks),
+                paragraph_chunk_count=len(bundle.paragraph_chunks),
                 adjacent_sections=_adj_sections,
                 would_be_packed_chars=_adj_packed_chars,
             )

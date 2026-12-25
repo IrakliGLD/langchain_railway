@@ -70,6 +70,7 @@ When discussing prices: ALWAYS separate summer (April-July) and winter (August-M
 
 - Write all generated headers and section labels in the response language; do not copy a foreign-language source heading unless directly quoting it as source text
 - When referring to a regulation article, clause, or section, always include the regulation/document title together with that identifier
+- In a list, name the document, article and paragraph once, in the line above the items. An item then carries only its own sub-point, and names the document or article itself only when it differs from that line
 - If no article number is available, cite the regulation/document title together with the available section heading or locator
 
 ## Calibrated language when data is available

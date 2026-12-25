@@ -39,7 +39,10 @@ does not change the live vector space.
 Other env vars relevant to retrieval:
 
 - `VECTOR_KNOWLEDGE_TOP_K=6` — top-K at retrieval tier FULL.
-- `VECTOR_KNOWLEDGE_MAX_CHARS=9000` — packing cap on the prompt section.
+- `VECTOR_KNOWLEDGE_MAX_CHARS=9000` — packing cap on the prompt section for
+  answers written from data.
+- `VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY=30000` — packing cap for answers
+  written from the legal texts, whatever the question type.
 - `VECTOR_KNOWLEDGE_MIN_SIMILARITY=0.2` — minimum raw cosine similarity.
   Topic and lexical signals only rerank candidates that pass this gate.
 
@@ -92,8 +95,12 @@ its strategy:
 - `not_run_v1` — retrieval deliberately skipped.
 - `dense_cosine_rerank_v2` — raw-cosine eligibility followed by the bounded
   deterministic reranker.
-- `postgres_fts_rrf_v1` — PostgreSQL `simple` FTS fused with dense ranks by
-  reciprocal-rank fusion.
+- `postgres_fts_rrf_v2` — PostgreSQL `simple` FTS fused with dense ranks by
+  reciprocal-rank fusion. `v2` does not limit the
+  dense arm again: it has had its limits per document and article. Of the
+  chunks that only words found, one of each article comes first. `v1` applied
+  both limits to the fused scores, which are all within the tolerance for
+  similarity, so weak chunks replaced better ones.
 
 Stage `0.3` traces emit `strategy_version`. Hybrid comparison traces emit both
 the applied version and the would-be fused version, so shadow observations
@@ -139,7 +146,7 @@ The following assets are deliberately retained:
   separate failure surface and requires its own canary deployment.
 
 No learned or generative reranker is added. Revisit a non-generative reranker
-only if reviewed golden-set results show `postgres_fts_rrf_v1` has plateaued.
+only if reviewed golden-set results show `postgres_fts_rrf_v2` has plateaued.
 Removing dense rollback or the in-row embedding requires a separate migration
 after the production observation and rollback windows have expired.
 
@@ -163,7 +170,7 @@ Phase B of the cross-reference plan (explicit `მუხლი`-style reference 
 
 ### Reference expansion (Phase B of the cross-reference rollout)
 
-Phase B follows each top-K chunk's parsed cross-references (`მე-14 მუხლის მე-7 პუნქტი` and similar morphological variants — see `knowledge/vector_reference_parser.py` for the full catalog) and resolves them to the actual referenced chunks via the canonical `(document_id, article_number)` lookup. Same-document only; external-code references (`კოდექსი`) are rejected at parse time.
+Phase B follows each top-K chunk's parsed cross-references (`მე-14 მუხლის მე-7 პუნქტი` and similar morphological variants — see `knowledge/vector_reference_parser.py` for the full catalog) and resolves them to the actual referenced chunks via the canonical `(document_id, article_number)` lookup. The lookup is in the document that the text names just before the reference, such as `კონცეფციის 17⁴ მუხლის`, or in the citing document when it names none. The name is read from the chunk text at retrieval time, so no re-ingestion is needed. References into laws that the library does not have are skipped; external-code references (`კოდექსი`) are rejected at parse time. When a new document is cited by name in the others, add its name to `LIBRARY_DOCUMENTS` in the parser.
 
 **Schema prerequisite.** Phase B requires the additive columns from `schemas/knowledge_vector.sql` (`article_number`, `chapter_number`, `parent_chapter`, `section_kind`, `outgoing_refs jsonb`) plus their indexes (`idx_knowledge_chunks_article`, `idx_knowledge_chunks_outgoing_refs`). The migration is idempotent (`add column if not exists`) and defaults to safe empties for legacy rows; apply it before deploying Phase B code:
 
@@ -183,13 +190,15 @@ psql "$env:SUPABASE_DB_URL" -f schemas/knowledge_vector.sql
 
 ```
 primary chunks (always packed first; budget exhaustion truncates here)
+  ↓ if VECTOR_ADJACENCY_MODE == "on" and budget remains
+the rest of paragraphs that a primary chunk has only a part of (tagged | adjacent)
   ↓ if VECTOR_REFERENCE_EXPANSION_MODE == "on" and budget remains
 references (tagged | referenced)
   ↓ if VECTOR_ADJACENCY_MODE == "on" and budget remains
 adjacency (tagged | adjacent)
 ```
 
-Either expansion list is independently env-gated. Setting only references to `on` (with adjacency `off`) packs references but no adjacency, and vice versa.
+Either expansion list is independently env-gated. Setting only references to `on` (with adjacency `off`) packs references but no adjacency, and vice versa. A chunk that is in more than one list is packed once. When the chunk before it is in the prompt already, an expansion chunk leaves out the lines that repeat its end and is tagged `| continues [N]`; the space goes to other passages. Primary chunks are always packed whole.
 
 **Expansion budgets** (in `knowledge/vector_retrieval.py`):
 
