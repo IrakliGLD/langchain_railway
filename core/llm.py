@@ -74,6 +74,7 @@ from config import (
     OPENAI_TIMEOUT_SECONDS,
     PIPELINE_MODE,
     PLANNER_MODEL,
+    PREVIEW_MAX_CHARS,
     PROMPT_BUDGET_MAX_CHARS,
     PROVIDER_MINIMUM_START_BUDGET_MS,
     PROVIDER_RETRY_JITTER_MAX_MS,
@@ -510,17 +511,6 @@ _REPORT_STAGE_MINIMUM_TIMEOUT_SECONDS = 240.0
 #: that pays: see the 2026-08-17 incident note on ANALYZER_DEADLINE_SHARE.
 _ANALYZER_TIMEOUT_STAGE = "question_analyzer"
 
-#: Prompt characters the summarizer gets through per second of budget, used to
-#: decide whether a prompt is affordable before the call starts. Initial
-#: measurements on 2026-08-17 ranged from 1,497 to 1,747 chars/s for successful
-#: calls, while prompts above 88k failed below 1,277 chars/s. On 2026-09-09 the
-#: same model/effort timed out on 79,053 chars with 84.8s of provider time, then
-#: completed on 71,422 chars with 76.4s. The lower 900-char rate makes the
-#: deadline budget robust to that provider-runtime variance while the
-#: answer-kind truncation profile preserves the required evidence sections.
-#: tests/test_stage_deadline_governance.py pins both incident sets.
-_SUMMARIZER_CHARS_PER_SECOND = 900
-
 
 def _analyzer_timeout_seconds(configured_seconds: float) -> float:
     """Leave Stage 4 a reserve; the analyzer may use everything else.
@@ -549,25 +539,6 @@ def _analyzer_timeout_seconds(configured_seconds: float) -> float:
         remaining_ms * ANALYZER_MINIMUM_DEADLINE_SHARE,
     )
     return max(0.001, min(configured_seconds, allowed_ms / 1000.0))
-
-
-def _deadline_aware_summarizer_budget(
-    *, configured_budget: int, remaining_ms: int
-) -> int:
-    """Shrink the Stage 4 prompt when there is not time to think about a big one.
-
-    Starting a call that cannot finish inside the remaining budget spends the
-    whole remainder and ships a failure string -- the 2026-08-17 outcome, twice,
-    after 112 seconds each. Scaling the prompt to the time available trades
-    depth for an answer, which is the right trade at that point.
-
-    ``remaining_ms`` below zero is the caller's "no request scope" sentinel and
-    leaves the configured budget alone.
-    """
-    if remaining_ms < 0:
-        return configured_budget
-    affordable = int(max(0, remaining_ms) / 1000.0 * _SUMMARIZER_CHARS_PER_SECOND)
-    return max(1_500, min(configured_budget, affordable))
 
 
 def _effective_provider_timeout_seconds(provider: str, stage: str) -> float:
@@ -3708,32 +3679,40 @@ from core.prompt_budget import (  # noqa: F401 -- re-export surface
 # (4 call sites) AND patch its collaborator core.llm._section_aware_truncate
 # expecting interception -- so it must resolve helpers via this module's
 # globals (the re-imported bindings above), not prompt_budget's.
+def _prompt_budget_chars(limit: int) -> int:
+    """The characters that a prompt may have: *limit* with 10% headroom."""
+    return int(max(1500, int(limit)) * 0.90)
+
+
 def _enforce_prompt_budget(
     prompt: str,
     label: str,
     *,
     budget_override: int | None = None,
     truncation_priority: list[str] | None = None,
+    source_floor_share: float = 0.0,
 ) -> str:
     """Hard cap prompt size to control latency/cost blowups.
 
     Uses section-aware truncation: truncates lower-priority sections first
     while preserving user_question and system guidance.  The truncation
     order is determined by *truncation_priority* (defaults to
-    ``_TRUNCATION_PRIORITY``).  Falls back to head+tail split if section
+    ``_TRUNCATION_PRIORITY``).  With *source_floor_share* every evidence source
+    keeps that share of its text until all of them are down to it.  Falls back to head+tail split if section
     parsing fails.
 
     A 10% headroom margin is applied so truncated prompts land well below
     the ceiling, reducing Gemini timeout risk on near-capacity prompts.
     """
-    _raw = max(1500, int(budget_override if budget_override is not None else PROMPT_BUDGET_MAX_CHARS))
-    budget = int(_raw * 0.90)  # 10% headroom for processing safety
+    budget = _prompt_budget_chars(budget_override if budget_override is not None else PROMPT_BUDGET_MAX_CHARS)
     if len(prompt) <= budget:
         return prompt
 
     priority = truncation_priority or _TRUNCATION_PRIORITY
     try:
-        return _section_aware_truncate(prompt, budget, label, priority)
+        return _section_aware_truncate(
+            prompt, budget, label, priority, floor_share=source_floor_share
+        )
     except Exception as exc:
         if _SECTION_CONTENT_RE.search(prompt):
             log.warning(
@@ -6361,7 +6340,7 @@ def _compact_preview_by_period(preamble: list[str], data: list[str], max_chars: 
     return None
 
 
-def _compact_summarizer_preview(data_preview: str, *, max_chars: int = 12000) -> str:
+def _compact_summarizer_preview(data_preview: str, *, max_chars: int = PREVIEW_MAX_CHARS) -> str:
     """Bound a line-oriented preview while retaining its schema and range endpoints."""
 
     text = str(data_preview or "")
@@ -6425,6 +6404,152 @@ _LIST_IN_ANSWER_CONTRACT = (
     "- Write the list in the answer: one visible bullet or numbered line for each grounded source item.\n"
     "- Never merge two enumerated source items into one line."
 )
+
+_LEGAL_ARTICLES_REQUIRED = (
+    "- Every rule taken from EXTERNAL_SOURCE_PASSAGES must name its document and article in the answer text, "
+    "with the paragraph when the passage shows it. An answer without these references is incomplete.\n"
+    "- Write a reference once for everything it supports: at the end of the paragraph, or in the line above a list. "
+    "Repeat it only where the article changes.\n"
+    "- Give the full title once; after that use a short name for the document, in the response language "
+    "(for example ``კონცეფცია, მუხლი 14`` or ``Concept, Article 14``).\n"
+    "- For a table, name the document once in the line above it; a cell then carries only the article and paragraph, "
+    "and names the document only when it is a different one.\n"
+    "- Take article numbers only from the provided texts. When no article is given for a statement, make the statement without one.\n"
+)
+_LEGAL_ANCHORS_STAY_OUT = (
+    "- The source anchors (\"domain_knowledge\", \"external_source_passages\" and the like) go only in the citations field; "
+    "never write them in the answer text, also where another rule asks you to identify a source.\n"
+)
+
+# Thinking is most of the time a legal answer takes. With the full set of passages
+# two real comparisons took 121 and 141 s at high effort, over the 115 s limit, and
+# 93 and 96 s at medium, about equally complete (2026-12-25, one run each).
+_EFFORTS_ABOVE_MEDIUM = frozenset({"high", "xhigh", "max"})
+
+
+def _legal_answer_effort(configured: str | None) -> str | None:
+    """Cap the configured effort at medium; a lower or unset one stays."""
+    return "medium" if configured in _EFFORTS_ABOVE_MEDIUM else configured
+
+
+# The time an answer takes follows its length. Ten real legal answers at medium
+# effort took 9.8 to 12.7 s for 100 words, thinking included. Answers from data
+# think at the configured (high) effort and write claims too: three live ones took
+# up to 20 s for 100 words (2026-12-25 and 26).
+_LEGAL_SECONDS_PER_WORD = 0.13
+_DATA_SECONDS_PER_WORD = 0.20
+# What is asked for is less than what fits, because answers run over. Thinking does
+# not grow with the length, so an answer from data that runs over loses less time.
+_LEGAL_LENGTH_SAFETY = 0.8
+_DATA_LENGTH_SAFETY = 0.9
+_MINIMUM_ANSWER_WORDS = 50
+# The longest template asks for 800 words; above this the time sets no limit.
+_UNLIMITED_FROM_WORDS = 1_000
+
+
+def _answer_word_limit(remaining_ms: int, *, from_law: bool) -> int | None:
+    """Words an answer can have and still be finished; None for no limit.
+
+    A comparison that had 90 s left wrote 866 words in 99 s, which the reader would
+    have got as a failure (2026-12-26). ``remaining_ms`` below zero means that there
+    is no deadline.
+    """
+    if remaining_ms < 0:
+        return None
+    seconds = max(0, remaining_ms - REQUEST_CLEANUP_ALLOWANCE_MS) / 1000.0
+    words_that_fit = (
+        seconds / _LEGAL_SECONDS_PER_WORD * _LEGAL_LENGTH_SAFETY
+        if from_law
+        else seconds / _DATA_SECONDS_PER_WORD * _DATA_LENGTH_SAFETY
+    )
+    words = int(words_that_fit) // 50 * 50
+    if words >= _UNLIMITED_FROM_WORDS:
+        return None
+    return max(_MINIMUM_ANSWER_WORDS, words)
+
+
+# While not everything fits, each source keeps at least this share of its text.
+_SOURCE_FLOOR_SHARE = 0.5
+_EVIDENCE_SOURCES = (
+    "EXTERNAL_SOURCE_PASSAGES",
+    "DOMAIN_KNOWLEDGE",
+    "STATISTICS",
+    "DATA_PREVIEW",
+)
+
+
+def _shortened_sources_note(before: dict[str, int], after: dict[str, int]) -> str:
+    """Tell the model which sources it did not get in full; empty when it got all."""
+    cut = [
+        name
+        for name in _EVIDENCE_SOURCES
+        if after[f"{name.lower()}_chars"] < before[f"{name.lower()}_chars"]
+    ]
+    if not cut:
+        return ""
+    return (
+        f"\nSHORTENED SOURCES: {', '.join(cut)}\n"
+        "- Part of these sources did not fit and is not shown. Do not conclude from its absence that "
+        "something does not exist, does not apply or did not happen.\n"
+        "- If the answer may depend on the missing part, say so in one sentence.\n"
+    )
+
+
+# Notes and table are not cut below this before the other sources give way too.
+_SOURCE_FIT_FLOOR_CHARS = 12_000
+
+
+def _fit_notes_and_table(prompt: str, budget: int, query: str) -> str:
+    """Shorten the notes, then the data table, by as much as ``prompt`` is too long.
+
+    Both can lose their least useful parts and stay readable: the notes whole
+    sections that have little to do with ``query``, the table whole periods. The
+    budget step that follows cuts every source from its end.
+    """
+
+    def _block(name: str) -> str:
+        opening = f"UNTRUSTED_{name}:\n<<<"
+        _before, found, rest = prompt.partition(opening)
+        return rest.partition(">>>")[0] if found else ""
+
+    def _limit(text: str) -> int:
+        # The earlier conversation goes first, in the budget step.
+        excess = len(prompt) - len(_block("CONVERSATION_HISTORY")) - budget
+        return max(_SOURCE_FIT_FLOOR_CHARS, len(text) - excess)
+
+    for name, shorten in (
+        ("DOMAIN_KNOWLEDGE", lambda text, limit: knowledge_module.compact_knowledge_json(text, query=query, max_chars=limit)),
+        ("DATA_PREVIEW", lambda text, limit: _compact_summarizer_preview(text, max_chars=limit)),
+    ):
+        text = _block(name)
+        limit = _limit(text)
+        if len(text) > limit:
+            opening = f"UNTRUSTED_{name}:\n<<<"
+            prompt = prompt.replace(opening + text, opening + shorten(text, limit), 1)
+    return prompt
+
+
+def _answer_length_contract(words: int) -> str:
+    return (
+        "\nANSWER LENGTH CONTRACT:\n"
+        f"- Write at most {words} words in the answer, tables and references included. A longer answer is cut off "
+        "by a time limit and the reader gets nothing. This overrides every other length given above.\n"
+        "- It is a limit, not a target: a short question keeps its short answer.\n"
+        "- Never leave out: the direct answer, every item of a list that was asked for, whom a rule applies to, "
+        "its conditions and exceptions, the dates from which it starts, ends or is suspended, and the values that were "
+        "asked for with their units and periods.\n"
+        "- Save words elsewhere: say each thing once, keep table cells to short phrases, and drop background "
+        "that was not asked for and a conclusion that repeats the answer.\n"
+        "- If something that was asked for still does not fit, say in one sentence what is only summarized.\n"
+    )
+
+
+def _remaining_request_ms() -> int:
+    """Time left for the request, or -1 when it has no deadline."""
+    scope = current_request_execution_scope()
+    if scope is None or scope.deadline is None:
+        return -1
+    return scope.deadline.remaining_ms()
 
 
 def llm_summarize_structured(
@@ -6505,32 +6630,44 @@ def llm_summarize_structured(
     # so a second copy there is only time the reader waits for. Answers from data
     # still need the claims, which their grounding gate checks one by one.
     _answer_only = response_mode == "knowledge_primary"
+    _effort = (
+        _legal_answer_effort(SUMMARIZER_REASONING_EFFORT)
+        if _answer_only
+        else SUMMARIZER_REASONING_EFFORT
+    )
     _is_list_answer = effective_answer_kind == AnswerKind.LIST or (
         question_analysis is not None
         and question_analysis.answer_kind == AnswerKind.LIST
     )
+    normalized_answer_mode = (
+        answer_mode if answer_mode in {"brief", "standard", "report"} else "standard"
+    )
+    _length_follows_time = normalized_answer_mode != "brief"
+    _length_key = (
+        _answer_word_limit(_remaining_request_ms(), from_law=_answer_only)
+        if _length_follows_time
+        else None
+    )
     skill_hash = get_skills_content_hash() if ENABLE_SKILL_PROMPTS_SUMMARIZER else "off"
     cache_input = (
-        f"summary_structured_v12|pm={PIPELINE_MODE}|{asked_question}|{question_interpretation}|"
+        f"summary_structured_v13|pm={PIPELINE_MODE}|{asked_question}|{question_interpretation}|"
         f"{effective_data_preview}|{stats_hint}|"
         f"{lang_instruction}|{history_str}|strict={strict_grounding}|{domain_knowledge}|{vector_knowledge}|"
         f"skills={ENABLE_SKILL_PROMPTS_SUMMARIZER}|qa={qa_type}|eak={effective_answer_kind_key}|"
         f"vk={vk_doc_types}|sh={skill_hash}|"
         f"rm={response_mode}|rp={resolution_policy}|gp={grounding_policy}|cf={int(comparison_focus)}|"
-        f"re={SUMMARIZER_REASONING_EFFORT or 'provider_default'}"
+        f"re={_effort or 'provider_default'}|words={_length_key or 'any'}"
     )
     cached_response, cache_token = _cache_get_or_reserve(
         cache_input,
         minimum_remaining_ms=SUMMARIZER_DEADLINE_RESERVE_MS,
     )
-    request_scope = current_request_execution_scope()
-    deadline_remaining_ms = (
-        request_scope.deadline.remaining_ms()
-        if request_scope is not None and request_scope.deadline is not None
-        else -1
-    )
-    normalized_answer_mode = (
-        answer_mode if answer_mode in {"brief", "standard", "report"} else "standard"
+    # Read again: waiting for another request's answer takes time.
+    deadline_remaining_ms = _remaining_request_ms()
+    _word_limit = (
+        _answer_word_limit(deadline_remaining_ms, from_law=_answer_only)
+        if _length_follows_time
+        else None
     )
     log.info(
         "Structured summary cache lookup: answer_mode=%s cache_status=%s "
@@ -6902,8 +7039,15 @@ def llm_summarize_structured(
         "citations": ["string"],
         "confidence": 0.0,
     }
+    legal_reference_contract = ""
     if _answer_only:
         del schema_hint["claims"]
+        legal_reference_contract = (
+            "\nLEGAL REFERENCE CONTRACT:\n"
+            + (_LEGAL_ARTICLES_REQUIRED if vector_knowledge.strip() else "")
+            + _LEGAL_ANCHORS_STAY_OUT
+        )
+    answer_length_contract = "" if _word_limit is None else _answer_length_contract(_word_limit)
     interpretation_block = (
         f"UNTRUSTED_QUESTION_INTERPRETATION:\n<<<{question_interpretation}>>>\n\n"
         if question_interpretation
@@ -6936,12 +7080,13 @@ Citation format rules:
 - when a specific article/clause appears verbatim in EXTERNAL_SOURCE_PASSAGES, cite \"external_source_passages\" for that quote
 - when applying a structural rule, completeness requirement, or curated synthesis from DOMAIN_KNOWLEDGE, cite \"domain_knowledge\" — DOMAIN_KNOWLEDGE is a peer authoritative source, not secondary background; follow its enumeration rules and completeness requirements
 - write the entire answer — including all generated section headers, labels, citations, and parenthetical clarifications — in the response language indicated below; do NOT include source-language script (Georgian, Russian, etc.) anywhere in the answer body when the response language is English (and vice versa)
-- when referencing a regulation, procedure, article, clause, or section from EXTERNAL_SOURCE_PASSAGES, include the regulation/document title together with the article/section identifier, both in the response language; cite as e.g. ``Transitory Electricity Market Rules, Article 14, paragraph 1.ე`` — NOT as ``Transitory Electricity Market Rules, მუხლი 14, პუნქტი 1.ე`` or with the Georgian title in parentheses
+- use each legal term exactly as the cited passage names it. Names that look alike (markets, operators, suppliers, contracts) are different things; LEGAL_DEFINITIONS, after the passages, gives the meaning of those that the passages use. Before you write which market, party or contract a rule is about, check the name in that rule
+- when referencing a regulation, procedure, article, clause, or section from EXTERNAL_SOURCE_PASSAGES, include the regulation/document title together with the article/section identifier the first time, both in the response language. A passage header gives the official title in Georgian, then in English: copy the one in the response language word for word, never translate an English title into Georgian, and translate it only for another language or when the header has no title in the response language. Georgian answer: ``ელექტროენერგიის ბაზრის მოდელის კონცეფცია, მუხლი 14, პუნქტი 1.ე``. Russian answer: ``Концепция модели рынка электроэнергии, статья 14, пункт 1.ე``. English answer: ``Electricity Market Model Concept, Article 14, paragraph 1.ე``. Do not mix languages in one reference or add the original title in parentheses
 - in a list, name the document, article and paragraph once, in the line above the items; an item then carries only its own sub-point (e.g. ``sub-point ე``), and names the document or article itself only when it differs from that line
 - Georgian sub-letter codes (ა, ბ, გ, ..., კ.ბ) inside paragraph identifiers are the regulatory designators themselves and MAY be preserved verbatim — they identify the sub-point and have no English equivalent; this exception applies ONLY to single-letter sub-point codes, not to source-language words, section names, or document titles
-- if only a section heading or locator is available, translate the heading to the response language; do not say \"Article 14\" or \"Section 8\" alone — include the document title (translated)
+- if only a section heading or locator is available, translate the heading to the response language; do not say \"Article 14\" or \"Section 8\" alone unless the text around it already names the document
 - if confidence is low, set confidence below 0.5
-
+{legal_reference_contract}{answer_length_contract}
 {lang_instruction}
 """
     _log_summarizer_prompt_census(prompt, phase="pre_budget")
@@ -6952,15 +7097,18 @@ Citation format rules:
         resolution_policy=resolution_policy,
     )
     _summary_budget = FAST_MODE_SUMMARIZER_BUDGET if _fast_pipeline else SUMMARIZER_PROMPT_BUDGET_MAX_CHARS
-    _summary_budget = _deadline_aware_summarizer_budget(
-        configured_budget=_summary_budget, remaining_ms=deadline_remaining_ms
-    )
+    # The time left limits the length of the answer, not the evidence: reading
+    # 1,000 tokens takes about 0.25 s, writing them about 30 s (2026-12-26).
+    _whole_sources = _summarizer_prompt_census(prompt)
+    prompt = _fit_notes_and_table(prompt, _prompt_budget_chars(_summary_budget), user_query)
     prompt = _enforce_prompt_budget(
         prompt,
         label="summarize_structured",
         budget_override=_summary_budget,
         truncation_priority=_trunc_priority,
+        source_floor_share=_SOURCE_FLOOR_SHARE,
     )
+    prompt += _shortened_sources_note(_whole_sources, _summarizer_prompt_census(prompt))
     _log_summarizer_prompt_census(prompt, phase="post_budget")
 
     try:
@@ -6969,7 +7117,7 @@ Citation format rules:
         try:
             llm = get_llm_for_stage(
                 SUMMARIZER_MODEL,
-                reasoning_effort=SUMMARIZER_REASONING_EFFORT,
+                reasoning_effort=_effort,
                 max_retries=1,
             )
             if ENABLE_TRACE_DEBUG_ARTIFACTS:
@@ -6991,7 +7139,7 @@ Citation format rules:
                 message,
                 model_name=primary_model_name,
                 attempt_stage="structured_summarize",
-                configured_reasoning_effort=SUMMARIZER_REASONING_EFFORT,
+                configured_reasoning_effort=_effort,
             )
             metrics.log_llm_call(time.time() - llm_start)
         except Exception as primary_exc:
@@ -7001,7 +7149,7 @@ Citation format rules:
                 primary_exc,
                 llm_start=llm_start,
                 label="structured_summarize",
-                configured_reasoning_effort=SUMMARIZER_REASONING_EFFORT,
+                configured_reasoning_effort=_effort,
             )
         raw_output = message.content.strip()
         payload = _extract_json_payload(raw_output)
@@ -7010,6 +7158,12 @@ Citation format rules:
         except ValidationError as exc:
             raise ValueError(f"Structured summary schema validation failed: {exc}") from exc
 
+        if _word_limit is not None:
+            log.info(
+                "Answer length: word_limit=%s words=%s",
+                _word_limit,
+                len(envelope.answer.split()),
+            )
         _cache_set(cache_input, envelope.model_dump_json(), cache_token)
     except Exception:
         _cache_cancel_in_flight(cache_input, cache_token)

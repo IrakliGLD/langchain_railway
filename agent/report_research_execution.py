@@ -56,6 +56,7 @@ from contracts.vector_knowledge import (
     VectorRetrievalOutcome,
     VectorRetrievalTier,
 )
+from knowledge.library_documents import document_label
 from knowledge.vector_retrieval import (
     get_reference_expansion_mode,
     retrieve_vector_knowledge,
@@ -325,7 +326,7 @@ def _collect_vector_knowledge(
             make_report_narrative_evidence_item(
                 kind=ReportEvidenceKind.KNOWLEDGE,
                 title=(
-                    chunk.document_title
+                    document_label(chunk)
                     or chunk.section_title
                     or "Approved knowledge passage"
                 )[:200],

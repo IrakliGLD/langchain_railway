@@ -23,6 +23,7 @@ from contracts.report_evidence import (
     ReportEvidenceManifest,
     ReportKnowledgeEvidenceRole,
 )
+from knowledge.library_documents import document_label
 from models import QueryContext
 from utils.coverage_sampling import coverage_priority_indices
 
@@ -758,7 +759,7 @@ def build_report_evidence_manifest(
         and ctx.vector_knowledge_source == "vector_active"
     ):
         for chunk in list(ctx.vector_knowledge.chunks or [])[:6]:
-            title = chunk.document_title or chunk.section_title or "Retrieved source passage"
+            title = document_label(chunk) or chunk.section_title or "Retrieved source passage"
             add_narrative(
                 kind=ReportEvidenceKind.KNOWLEDGE,
                 title=title[:200],

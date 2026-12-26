@@ -29,7 +29,8 @@ Patterns covered (Georgian unless noted):
   Each of them gives a reference, also those inside a range.
 - Roman chapter: ``თავი ROMAN`` (e.g. ``თავი XI``)
 - Self-article: ``ამ მუხლის`` / ``წინამდებარე მუხლის`` → emitted as
-  ``ChunkReferenceKind.self_article`` so the resolver skips expansion
+  ``ChunkReferenceKind.self_article``, without the paragraphs. Those are read
+  from the text during a search, by :func:`own_article_paragraphs`
 - English/Russian forms for foreign-language regulations
 
 Rejection rule:
@@ -260,8 +261,8 @@ _SELF_DOC_ANCHOR_RE = re.compile(
 
 # Self-article anchors. ``ამ მუხლის`` / ``წინამდებარე მუხლის`` mean
 # "this article" — the citing chunk itself. Emitted as a
-# :data:`ChunkReferenceKind.self_article` so the resolver skips
-# expansion (would loop the chunk back to itself).
+# :data:`ChunkReferenceKind.self_article`, which the resolver does not
+# follow; see :func:`own_article_paragraphs` for the paragraphs named after it.
 _SELF_ARTICLE_RE = re.compile(
     r"(?:ამ|წინამდებარე)\s+მუხლ" + _KA_NOUN_SUFFIX
 )
@@ -606,6 +607,35 @@ def parse_outgoing_references(text: str, *, preceding: str = "") -> List[ChunkRe
             )
 
     return refs
+
+
+_KA_FIRST = "1-ლი"
+_KA_OWN_PARAGRAPH = rf"(?:{_KA_PARAGRAPH}|{_KA_FIRST})"
+_KA_OWN_PARAGRAPHS_RE = re.compile(
+    rf"{_SELF_ARTICLE_RE.pattern}"
+    rf"\s+(?P<paragraphs>{_KA_OWN_PARAGRAPH}(?:{_LIST_SEPARATOR}{_KA_OWN_PARAGRAPH})*)"
+    rf"\s+(?:პუნქტ|ნაწილ){_KA_NOUN_SUFFIX}"
+)
+
+
+def own_article_paragraphs(text: str) -> list[str]:
+    """Return the paragraphs that ``text`` cites of its own article: 6 and 7 for
+    ``ამ მუხლის მე-6 და მე-7 პუნქტებში``.
+
+    Read during a search and not stored with the other references, so that the
+    index does not have to be built again for them.
+    """
+
+    def canonical(number: str) -> str:
+        return "1" if number == _KA_FIRST else _canonical_paragraph_ka(number)
+
+    return list(
+        dict.fromkeys(
+            paragraph
+            for match in _KA_OWN_PARAGRAPHS_RE.finditer(text)
+            for paragraph in _listed_numbers(match.group("paragraphs"), _KA_OWN_PARAGRAPH, canonical)
+        )
+    )
 
 
 _CONCEPT = "market_concept_design"

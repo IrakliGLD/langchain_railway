@@ -2309,6 +2309,93 @@ def test_a_long_article_does_not_reduce_what_another_article_gives():
     assert ids == ["3/49", "3/0", "3/1", "14/0", "14/1"]
 
 
+_SHORT_PACKAGE = (
+    "**პუნქტი 4.1.** ამ მუხლის მე-2 პუნქტის „გ“ და „დ“ ქვეპუნქტით გათვალისწინებულ შემთხვევაში "
+    "მაძიებელმა უნდა წარადგინოს განაცხადი."
+)
+
+
+def test_a_paragraph_of_the_same_article_is_followed():
+    """Point 4.1 says whom it is for only by citing point 2 of its article. Without
+    it a real answer named producers and small plants, not the licensees (2026-12-25).
+    """
+    stored = _article(
+        "3",
+        "**პუნქტი 1.** წესი.",
+        "**პუნქტი 2.** მონაწილეები არიან:\n\nა) ოპერატორი;",
+        "გ) დისპეტჩერიზაციის ლიცენზიატი;\nდ) განაწილების ლიცენზიატი.",
+        "**პუნქტი 3.** წესი.",
+        _SHORT_PACKAGE,
+        "**პუნქტი 5.** წესი.",
+    )
+
+    # Only what is cited, not the rest of the article.
+    assert _resolved_ids([stored[4]], stored) == ["3/1", "3/2"]
+
+
+def test_the_same_article_without_a_paragraph_brings_nothing():
+    stored = _article("3", "**პუნქტი 1.** წესი.", "**პუნქტი 2.** ამ მუხლის მოთხოვნები სავალდებულოა.")
+
+    assert _resolved_ids([stored[1]], stored) == []
+
+
+def test_a_paragraph_that_the_same_article_does_not_have_brings_nothing():
+    stored = _article("3", "**პუნქტი 1.** წესი.", _SHORT_PACKAGE)
+
+    assert _resolved_ids([stored[1]], stored) == []
+
+
+def test_a_paragraph_of_the_same_article_does_not_use_up_the_lookups_of_others():
+    citing, own = _article("3", _SHORT_PACKAGE, "**პუნქტი 2.** მონაწილეები.")
+    citing = citing.model_copy(update={"outgoing_refs": [_cites("11"), _cites("12"), _cites("13")]})
+    others = [_article(number, "**პუნქტი 1.** წესი.", first_index=int(number) * 10)[0] for number in ("11", "12", "13")]
+
+    assert _resolved_ids([citing], [own, *others]) == ["3/1", "11/0", "12/0", "13/0"]
+
+
+def test_the_rest_of_an_article_comes_when_another_one_cites_it_too():
+    stored = _article("3", "**პუნქტი 1.** წესი.", "**პუნქტი 2.** მონაწილეები.", _SHORT_PACKAGE)
+    other = _primary_with_refs(chunk_id="p", refs=[_cites("3")])
+
+    assert _resolved_ids([stored[2], other], stored) == ["3/1", "3/0"]
+
+
+def _packed_order(monkeypatch, own_parts: int) -> list[str]:
+    """What a tight prompt takes first: ``own`` parts of the citing article or ``other``."""
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    citing, *own = _article("3", _SHORT_PACKAGE, *[f"**პუნქტი 2.** ნაწილი {part}." for part in range(own_parts)])
+    best = _primary_with_refs(chunk_id="best", refs=[_cites("9")]).model_copy(update={"similarity_score": 0.9})
+    other = _article("9", "**პუნქტი 1.** წესი.", "**პუნქტი 2.** წესი.")
+    primary = [best, citing.model_copy(update={"similarity_score": 0.4})]
+
+    packed = pack_vector_knowledge_for_prompt(_bundle_with_references(primary=primary, references=[*other, *own]))
+
+    return ["own" if "მუხლი 3" in header else "other" for header in packed.headers[2:]]
+
+
+def test_pack_completes_a_paragraph_of_the_same_article_before_other_articles(monkeypatch):
+    """With one part from each article in turn, the half of point 2 with the
+    licensees did not fit in the real prompt."""
+    assert _packed_order(monkeypatch, own_parts=2) == ["own", "own", "other", "other"]
+
+
+def test_pack_does_not_let_the_same_article_crowd_out_the_others(monkeypatch):
+    assert _packed_order(monkeypatch, own_parts=5) == ["own", "own", "own", "other", "own", "other", "own"]
+
+
+@pytest.mark.parametrize("mode, expected", [("on", ["3/3"]), ("shadow", ["3/1", "3/2", "3/3"])])
+def test_a_cited_article_brings_only_what_the_prompt_does_not_have(monkeypatch, mode, expected):
+    """Nor the uncited point 1 in place of the cited points that are there already."""
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", mode)
+    stored = _article("3", "**პუნქტი 1.** წესი.", *_FIVE_PARAGRAPHS[1:4])
+    bundle = _bundle([_primary_with_refs(chunk_id="p", refs=[_cites("3", number) for number in "234"])])
+    bundle.paragraph_chunks = stored[1:3]
+
+    resolved = resolve_reference_chunks(bundle, store=_ReferenceAwareFakeStore(response=stored))
+
+    assert [chunk.id for chunk in resolved] == expected
+
+
 def _in_document(chunk: VectorChunkRecord, key: str, **changes) -> VectorChunkRecord:
     """The chunk as part of the document with this name. The database id differs from the name."""
     return chunk.model_copy(update={"document_id": f"id-{key}", "source_key": key, "id": f"{key}:{chunk.id}", **changes})
@@ -3265,3 +3352,99 @@ def test_a_fully_packed_bundle_reports_no_loss():
     assert packed.truncated is False
     assert packed.dropped_primary_count == 0
     assert packed.dropped_expansion_count == 0
+
+
+# ---------------------------------------------------------------------------
+# The whole of a short article
+# ---------------------------------------------------------------------------
+
+
+def _rest_of_articles(found, stored, *, paragraphs=(), references=()):
+    from knowledge.vector_retrieval import resolve_article_chunks
+
+    bundle = _bundle(found)
+    bundle.paragraph_chunks, bundle.reference_chunks = list(paragraphs), list(references)
+    return [chunk.id for chunk in resolve_article_chunks(bundle, store=_LibraryStore(stored))]
+
+
+def test_a_short_article_that_was_found_comes_whole():
+    """Points 6 to 8 of article 17(4) say who may trade. A search found points 1 to 5 only."""
+    stored = _article("17(4)", *(f"**პუნქტი {number}.** წესი." for number in range(1, 9)))
+
+    assert _rest_of_articles([stored[2]], stored) == [f"17(4)/{n}" for n in (0, 1, 3, 4, 5, 6, 7)]
+
+
+def test_a_short_article_that_was_cited_comes_whole_after_the_found_one():
+    found = _article("5", "**პუნქტი 1.** წესი.", "**პუნქტი 2.** წესი.")
+    cited = _article("9", "**პუნქტი 1.** წესი.", "**პუნქტი 2.** წესი.", "**პუნქტი 3.** წესი.", first_index=300)
+
+    assert _rest_of_articles([found[0]], found + cited, references=[cited[1]]) == ["5/1", "9/0", "9/2"]
+
+
+def test_a_long_article_does_not_come_whole():
+    from knowledge.vector_retrieval import WHOLE_ARTICLE_MAX_CHARS
+
+    stored = _article("2", *("ტ" * 1_000 for _ in range(WHOLE_ARTICLE_MAX_CHARS // 1_000 + 1)))
+
+    assert _rest_of_articles([stored[0]], stored) == []
+
+
+def test_what_the_prompt_has_already_does_not_come_again():
+    stored = _article("5", *(f"**პუნქტი {number}.** წესი." for number in range(1, 5)))
+
+    assert _rest_of_articles([stored[0]], stored, paragraphs=[stored[1]], references=[stored[2]]) == ["5/3"]
+
+
+def test_a_text_outside_the_articles_has_no_rest():
+    store = _LibraryStore([])
+    from knowledge.vector_retrieval import resolve_article_chunks
+
+    assert resolve_article_chunks(_bundle([_make_chunk(chunk_id="intro")]), store=store) == []
+    assert resolve_article_chunks(None, store=store) == []
+    assert store.pairs == []
+
+
+def test_a_failed_lookup_of_the_articles_leaves_the_answer_with_what_was_found():
+    from knowledge.vector_retrieval import resolve_article_chunks
+
+    class _ExplodingStore:
+        def fetch_chunks_by_article(self, pairs):
+            raise RuntimeError("db down")
+
+    assert resolve_article_chunks(_bundle([_article("5", "წესი.")[0]]), store=_ExplodingStore()) == []
+
+
+@pytest.mark.parametrize("mode, included", [("on", True), ("shadow", False)])
+def test_pack_puts_the_rest_of_an_article_after_what_is_cited(monkeypatch, mode, included):
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", mode)
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    stored = _article("5", "**პუნქტი 1.** პირველი.", "**პუნქტი 2.** მეორე.", "**პუნქტი 3.** მესამე.")
+    cited = _article("9", "**პუნქტი 1.** მეცხრე.", first_index=300)
+    bundle = _bundle_with_references([stored[0]], cited, adjacent=[stored[1]])
+    bundle.article_chunks = [stored[1], stored[2]]
+
+    prompt = pack_vector_knowledge_for_prompt(bundle, max_chars=5_000).prompt
+
+    assert ("მესამე" in prompt) is included
+    if included:
+        assert prompt.index("პირველი") < prompt.index("მეცხრე") < prompt.index("მეორე") < prompt.index("მესამე")
+        assert prompt.count("მეორე") == 1
+
+
+def test_a_search_completes_the_short_articles_it_found(monkeypatch):
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "off")
+    stored = _article("5", *(f"**პუნქტი {number}.** წესი." for number in range(1, 6)))
+
+    class _Store(_LibraryStore):
+        def search_chunks(self, **_kwargs):
+            return [stored[0].model_copy(update={"similarity_score": 0.9})]
+
+        def fetch_chunks_by_index(self, pairs):
+            return []
+
+    bundle = retrieve_vector_knowledge(
+        "rule", retrieval_mode=VectorKnowledgeMode.active, store=_Store(stored), embedding_provider=FakeEmbeddingProvider()
+    )
+
+    assert [chunk.id for chunk in bundle.article_chunks] == ["5/1", "5/2", "5/3", "5/4"]

@@ -91,3 +91,52 @@ def test_knowledge_selection_golden_corpus_preserves_required_evidence_anchors()
         assert len(selected) <= case["max_chars"], case["id"]
         for anchor in case["must_include"]:
             assert anchor in selected, (case["id"], anchor)
+
+
+TWO_MODELS = json.dumps(
+    {
+        "market_structure": (
+            "# Market Structure\n\n"
+            "## Transitional Model\n\n"
+            "### Price\nThe price is a monthly average.\n\n"
+            "## Target Model\n\n"
+            "### Price\nThe price is set for each hour.\n\n"
+            "## Archive\nSupply of the earlier years. " + "Nothing about it. " * 60
+        )
+    }
+)
+
+
+def test_a_section_keeps_the_headings_above_it():
+    """Two sections are called "Price". Without the line above, nobody can tell
+    which model each one describes."""
+    result = json.loads(knowledge.compact_knowledge_json(TWO_MODELS, query="price", max_chars=400))
+
+    text = result["market_structure"]
+    assert "Archive" not in text
+    assert text.index("## Transitional Model") < text.index("monthly average")
+    assert text.index("monthly average") < text.index("## Target Model") < text.index("each hour")
+    assert text.count("## Target Model") == 1
+
+
+def test_the_headings_stay_when_a_repeated_text_is_removed():
+    result = knowledge.compact_knowledge_json(TWO_MODELS, query="price", exclude_text="An unrelated passage.")
+
+    text = json.loads(result)["market_structure"]
+    assert "## Transitional Model" in text
+    assert "## Target Model" in text
+
+
+def test_a_heading_with_nothing_left_below_it_goes():
+    repeated = "Registered participants submit their schedules before the gate closes for each trading interval."
+    payload = json.dumps({"rules": f"# Rules\n\n## Schedules\n\n### Gate\n{repeated}\n\n## Prices\nPrices are monthly."})
+
+    text = json.loads(knowledge.compact_knowledge_json(payload, query="prices", exclude_text=repeated))["rules"]
+
+    assert "Schedules" not in text
+    assert "## Prices" in text
+
+
+def test_the_headings_count_towards_the_limit():
+    for limit in range(256, 700, 37):
+        assert len(knowledge.compact_knowledge_json(TWO_MODELS, query="price", max_chars=limit)) <= limit

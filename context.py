@@ -552,6 +552,28 @@ _CITATION_MARKER_RE = re.compile(
 )
 
 
+# An anchor can also share its brackets with a source label or a real reference:
+# ``[წყარო: domain_knowledge]``, ``[Concept, Article 2; domain_knowledge]``. Only the
+# base anchors with an underscore are matched there; "statistics" is an English word.
+_SHARED_ANCHOR = r"(?:" + "|".join(a for a in _CITATION_ANCHORS if "_" in a) + r")\b"
+_BRACKETS_WITH_ANCHOR_RE = re.compile(
+    r"(\s*\*{0,2})([\[\(【])([^\[\]\(\)【】]*\b" + _SHARED_ANCHOR + r"[^\[\]\(\)【】]*)([\]\)】])(\*{0,2})",
+    re.IGNORECASE,
+)
+_SOURCE_LABEL_ONLY_RE = re.compile(
+    r"\s*(?:(?:წყარო(?:ები)?|sources?|источники?)\s*:?)?\s*", re.IGNORECASE
+)
+
+
+def _drop_shared_anchor(match: re.Match[str]) -> str:
+    lead, opening, content, closing, tail = match.groups()
+    content = re.sub(r"\s*[,;/&]\s*" + _SHARED_ANCHOR, "", content, flags=re.IGNORECASE)
+    content = re.sub(_SHARED_ANCHOR + r"\s*[,;/&]?\s*", "", content, flags=re.IGNORECASE)
+    if _SOURCE_LABEL_ONLY_RE.fullmatch(content):
+        return ""
+    return f"{lead}{opening}{content.strip()}{closing}{tail}"
+
+
 def strip_inline_citation_markers(text: str) -> str:
     """Remove inline citation tags the model leaks into the answer prose.
 
@@ -563,6 +585,7 @@ def strip_inline_citation_markers(text: str) -> str:
     if not text:
         return text
     cleaned = _CITATION_MARKER_RE.sub("", text)
+    cleaned = _BRACKETS_WITH_ANCHOR_RE.sub(_drop_shared_anchor, cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)        # collapse double spaces
     cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)  # space before punctuation
     cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)        # trailing space before newline

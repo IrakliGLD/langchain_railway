@@ -119,6 +119,9 @@ def _select_summarizer_truncation_priority(
         return _TRUNCATION_PRIORITY_KNOWLEDGE
     return _TRUNCATION_PRIORITY_DATA
 
+# Cut without a floor: it helps to read the question and proves nothing.
+_NOT_EVIDENCE = frozenset({"UNTRUSTED_CONVERSATION_HISTORY"})
+
 _SECTION_CONTENT_RE = re.compile(
     r"((?:UNTRUSTED|CONTRACT|RULE)_\w+):\n<<<(.*?)>>>", re.DOTALL,
 )
@@ -225,8 +228,15 @@ def _section_aware_truncate(
     budget: int,
     label: str,
     priority: list[str] | None = None,
+    *,
+    floor_share: float = 0.0,
 ) -> str:
-    """Parse prompt into tagged sections and truncate low-priority ones first."""
+    """Parse prompt into tagged sections and truncate low-priority ones first.
+
+    With ``floor_share`` the first round leaves every evidence section that share
+    of its text, so one source is not emptied while the others stay whole. Only
+    when that is not enough does a second round cut below it, in the same order.
+    """
     # Collect section name, content-start pos, content-end pos, original content
     section_spans: list[tuple[str, int, int, str]] = []
     replaced: dict[str, str] = {}  # section_name → new content
@@ -237,28 +247,29 @@ def _section_aware_truncate(
         raise ValueError("No tagged sections found in prompt")
 
     excess = len(prompt) - budget
+    originals = {name: content for name, _start, _end, content in reversed(section_spans)}
 
-    for section_name in (priority or _TRUNCATION_PRIORITY):
+    def _shrink(section_name: str, floor: int) -> None:
+        nonlocal excess
+        content = replaced.get(section_name, originals.get(section_name))
+        if content is None or not content.strip() or len(content) <= floor:
+            return
+        target_len = max(floor, len(content) - excess)
+        shortened = _truncate_text(originals[section_name], target_len) if target_len else ""
+        replaced[section_name] = shortened
+        excess -= len(content) - len(shortened)
+
+    order = priority or _TRUNCATION_PRIORITY
+    if floor_share > 0:
+        for section_name in order:
+            if excess <= 0:
+                break
+            share = 0.0 if section_name in _NOT_EVIDENCE else floor_share
+            _shrink(section_name, int(len(originals.get(section_name, "")) * share))
+    for section_name in order:
         if excess <= 0:
             break
-        # Find this section's content
-        content = None
-        for name, _s, _e, orig in section_spans:
-            if name == section_name:
-                content = orig
-                break
-        if content is None or not content.strip():
-            continue
-
-        current_len = len(content)
-        target_len = max(0, current_len - excess)
-        if target_len == 0:
-            replaced[section_name] = ""
-            excess -= current_len
-        else:
-            new_content = _truncate_text(content, target_len)
-            replaced[section_name] = new_content
-            excess -= (current_len - len(new_content))
+        _shrink(section_name, 0)
 
     if excess > 0:
         raise ValueError(f"Still {excess} chars over budget after truncating all eligible sections")

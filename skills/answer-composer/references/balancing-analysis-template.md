@@ -55,7 +55,8 @@ When the data contains source-price evidence, you must cite it explicitly instea
 - Use `price_regulated_new_tpp_gel` / `price_regulated_new_tpp_usd` for regulated new TPP reference prices.
 - Use `price_regulated_old_tpp_gel` / `price_regulated_old_tpp_usd` for regulated old TPP reference prices.
 - If `contribution_*` columns are present, cite them as estimated contribution layers to balancing price.
-- If `residual_contribution_ppa_import_*` is present, describe it as the remaining unobserved import/PPA layer, not as a directly observed tariff.
+- If `residual_contribution_ppa_import_*` is present, describe it as the part of the price that is left for the sources without a known price, not as a directly observed tariff. `residual_includes` names those sources for each month; name all of them. A source marked `(no price)` sold in that month but its price is missing in the data, so its `contribution_*` is empty, not zero, and its part cannot be separated from PPA/CfD/import.
+- Do not compare the residual of two months when their `residual_includes` differ.
 - If `REGULATED PLANT SALES` is present, name the regulated HPP/TPP plants that actually sold balancing electricity in the focal month and use them as evidence for the regulated source layer.
 - If source-price evidence is absent, skip this section instead of inventing tariffs or confidential PPA/import prices.
 - Present this as observational decomposition, not exact causality.
@@ -103,7 +104,7 @@ When the data contains source-price evidence, you must cite it explicitly instea
    - [Pair each major share change with the source-price change for that same component]
    - [Cite estimated `contribution_*` values when present]
    - [Explain which source layer became cheaper or more expensive]
-   - [Describe `residual_contribution_ppa_import_*` as the remaining import/PPA layer]
+   - [Describe `residual_contribution_ppa_import_*` as what is left for the sources that `residual_includes` names in that month]
 
 3. **Exchange Rate:**
    - [Cite actual `xrate` change from the data]

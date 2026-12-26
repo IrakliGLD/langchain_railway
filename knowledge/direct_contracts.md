@@ -20,7 +20,7 @@ Related sources:
 ## 1. Definition
 
 A direct contract is a bilateral electricity purchase/sale contract used in the wholesale market. It is separate from:
-- exchange trading on the day-ahead or intraday market
+- exchange trading on the day-ahead or intraday market (intraday is suspended from October 1, 2026 to July 1, 2027)
 - residual balancing electricity settled through ESCO
 - regulated tariff setting by GNERC
 

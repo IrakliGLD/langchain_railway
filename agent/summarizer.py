@@ -49,6 +49,7 @@ from agent.summary_grounding import (
     _tokenize_cell_value,
     compare_grounding_policies,
 )
+from analysis.shares import PRICED_SOURCES, unpriced_sources
 
 # Deterministic Stage-4 sources subject to the shadow fitness check (§3.9).
 # Keep in sync with agent/answer_provenance.py's path map.
@@ -58,7 +59,7 @@ _DETERMINISTIC_SUMMARY_SOURCES = {
     "deterministic_regulated_tariff_list_direct",
     "deterministic_residual_weighted_price_direct",
 }
-from config import PIPELINE_MODE
+from config import DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR, PIPELINE_MODE
 from context import scrub_schema_mentions, strip_inline_citation_markers
 from contracts.evidence_frames import EntitySetFrame, ForecastFrame, ObservationFrame, ScenarioFrame
 from contracts.question_analysis import AnswerKind, RenderStyle
@@ -845,6 +846,16 @@ def answer_brief_knowledge(ctx: QueryContext) -> QueryContext:
     return ctx
 
 
+_ARTICLE_REFERENCE_RE = re.compile(
+    r"(?:მუხლ\w*|\barticles?|\bстать\w*)\s+\d", re.IGNORECASE
+)
+
+
+def _article_reference_count(text: str | None) -> int:
+    """Count article references, so a log without the answer shows if any are missing."""
+    return len(_ARTICLE_REFERENCE_RE.findall(text or ""))
+
+
 def answer_conceptual(ctx: QueryContext) -> QueryContext:
     """Generate an answer for conceptual/definitional questions (no SQL).
 
@@ -884,7 +895,7 @@ def answer_conceptual(ctx: QueryContext) -> QueryContext:
         domain_knowledge = compact_knowledge_json(
             domain_knowledge,
             query=routing_query,
-            max_chars=12000 if vector_evidence_active else 24000,
+            max_chars=DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR,
             exclude_text=ctx.vector_knowledge_prompt if vector_evidence_active else "",
         )
     if analyzer_active and preferred_topics:
@@ -1101,6 +1112,7 @@ def answer_conceptual(ctx: QueryContext) -> QueryContext:
         "answer_boundary",
         model_answer_chars=model_answer_chars,
         shipped_answer_chars=len(ctx.summary or ""),
+        article_references=_article_reference_count(ctx.summary),
         summary_source=ctx.summary_source,
     )
     if ctx.terminal_outcome:
@@ -1475,6 +1487,17 @@ def _build_residual_weighted_price_direct_answer(ctx: QueryContext) -> str | Non
             )
         return "\n".join(lines)
 
+    # The residual also holds a source that sold without a price in that month, so
+    # dividing it by the PPA/CfD/import share would give a price that is too high.
+    unpriced = unpriced_sources(df)
+    incomplete = unpriced.any(axis=1) if len(unpriced.columns) else pd.Series(False, index=df.index)
+    not_calculated = [
+        f"- {pd.to_datetime(df.at[index, date_col]).strftime('%B %Y')}: not calculated, because the data has no price for: "
+        + ", ".join(PRICED_SOURCES[source] for source in unpriced.columns if unpriced.at[index, source])
+        for index in df.index[incomplete]
+    ]
+    df = df[~incomplete].copy()
+
     # Recover the implied weighted price by dividing the residual contribution by the residual share.
     df["remaining_weighted_price_gel"] = (
         df["residual_contribution_ppa_import_gel"] / df["share_ppa_import_total"]
@@ -1515,7 +1538,7 @@ def _build_residual_weighted_price_direct_answer(ctx: QueryContext) -> str | Non
             f"weighted average remaining price {float(row['remaining_weighted_price_gel']):.1f} GEL/MWh "
             f"({float(row['remaining_weighted_price_usd']):.1f} USD/MWh)"
         )
-    return "\n".join(lines)
+    return "\n".join([*lines, *not_calculated])
 
 
 # Forecast helpers parse the precomputed trendline block produced in Stage 3.
@@ -2098,7 +2121,7 @@ def summarize_data(ctx: QueryContext) -> QueryContext:
             domain_knowledge = compact_knowledge_json(
                 domain_knowledge,
                 query=routing_query,
-                max_chars=12000 if vector_active else 20000,
+                max_chars=DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR,
                 exclude_text=ctx.vector_knowledge_prompt if vector_active else "",
             )
             if preferred_topics:

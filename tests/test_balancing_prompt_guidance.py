@@ -49,6 +49,9 @@ def test_balancing_focus_loads_full_balancing_template(monkeypatch):
     assert "Source Price / Tariff Layer" in prompt
     assert "price_deregulated_ren_gel" in prompt
     assert "residual_contribution_ppa_import_*" in prompt
+    # What is left also holds a source whose price is missing in that month.
+    assert "`residual_includes`" in prompt
+    assert "remaining unobserved import/PPA layer" not in prompt
     assert "below balancing price" in prompt
     assert "share change and the component price change" in prompt
     assert "COMPONENT PRESSURE SUMMARY" in prompt

@@ -14,9 +14,10 @@ Two properties are pinned here:
    rather than silently charged to it. (Expressed as the summarizer's reserve
    rather than the analyzer's share -- the share form regressed production;
    tests/test_analyzer_deadline_floor.py records why.)
-2. When Stage 4 starts with less time than its prompt plausibly needs, it sheds
-   prompt rather than starting a call that cannot finish. A shorter answer
-   beats a 112-second failure.
+2. When Stage 4 starts with little time it is asked for a shorter answer rather
+   than starting a call that cannot finish. A shorter answer beats a 112-second
+   failure. Until 2026-12-26 it was given less evidence instead, which cost the
+   answer its sources and saved almost no time.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ os.environ.setdefault("ENAI_SESSION_SIGNING_SECRET", "test-session-key")
 os.environ.setdefault("ENAI_EVALUATE_SECRET", "test-evaluate-key")
 os.environ.setdefault("MODEL_TYPE", "openai")
 os.environ.setdefault("OPENAI_API_KEY", "test-openai-key")
+
+import pytest  # noqa: E402
 
 import config  # noqa: E402
 import core.llm as llm_core  # noqa: E402
@@ -75,77 +78,32 @@ def test_analyzer_cap_is_inert_without_a_deadline():
     assert llm_core._analyzer_timeout_seconds(configured_seconds=120.0) == 120.0
 
 
-def test_summarizer_budget_shrinks_when_little_time_is_left():
-    """The shed is the difference between a short answer and no answer."""
-    roomy = llm_core._deadline_aware_summarizer_budget(
-        configured_budget=90_000, remaining_ms=110_000
-    )
-    cramped = llm_core._deadline_aware_summarizer_budget(
-        configured_budget=90_000, remaining_ms=30_000
-    )
+def test_reading_time_does_not_decide_how_much_evidence_is_kept():
+    """Evidence used to be cut to 900 characters per second left.
 
-    assert roomy == 90_000
-    assert cramped < 90_000
-    assert cramped >= 1_500
-
-
-def test_calibration_against_the_incident_requests():
-    """The constant has to shed the two that failed and spare the three that did not.
-
-    Measured on 2026-08-17, (prompt chars, ms remaining when Stage 4 started):
-    answered  62,830 / 72,586 · 73,495 / 89,279 · 75,639 / 87,977
-    timed out 88,364 / 72,231 · 89,664 / 77,517
-
-    A budget that leaves the failures untouched fixes nothing; one that trims
-    the successes costs depth on turns that were fine.
+    Reading is not what takes the time. Two live answers of 2026-12-25 took 75.3 s
+    with 25,689 tokens read and 75.1 s with 7,966; both wrote about 2,350. The cut
+    had removed the background and half of the law from the first one.
+    tests/test_mixed_evidence_budget.py covers what is kept and the length limit
+    that takes over.
     """
-    configured = 98_500  # the effective production ceiling at the time
-
-    for prompt_chars, remaining_ms in ((62_830, 72_586), (73_495, 89_279), (75_639, 87_977)):
-        budget = llm_core._deadline_aware_summarizer_budget(
-            configured_budget=configured, remaining_ms=remaining_ms
-        )
-        assert budget >= prompt_chars, f"{prompt_chars} would have been trimmed needlessly"
-
-    for prompt_chars, remaining_ms in ((88_364, 72_231), (89_664, 77_517)):
-        budget = llm_core._deadline_aware_summarizer_budget(
-            configured_budget=configured, remaining_ms=remaining_ms
-        )
-        assert budget < prompt_chars, f"{prompt_chars} would still have timed out"
+    assert not hasattr(llm_core, "_deadline_aware_summarizer_budget")
+    assert not hasattr(llm_core, "_SUMMARIZER_CHARS_PER_SECOND")
 
 
-def test_calibration_against_slow_september_summarizer():
-    """Leave useful headroom when provider throughput drops below 1k chars/s.
+@pytest.mark.parametrize("seconds", [72.2, 77.5, 87.8, 100])
+def test_an_answer_from_data_gets_a_length_that_fits_the_time_left(seconds):
+    """The time-outs of August and September 2026 had 72 to 88 s left.
 
-    On 2026-09-09 a 79,053-character prompt timed out with 87,847 ms left,
-    while the same July analysis completed at 71,422 characters. Prompt budget
-    enforcement applies its own 10% processing margin after this calculation.
+    The slowest live answer from data took 0.20 s for each word, thinking at high
+    effort included. Thinking does not grow with the length, so running a fifth
+    over adds about a tenth to the time.
     """
-    budget = llm_core._deadline_aware_summarizer_budget(
-        configured_budget=98_500,
-        remaining_ms=87_847,
-    )
+    words = llm_core._answer_word_limit(int(seconds * 1000), from_law=False)
 
-    effective_prompt_ceiling = int(budget * 0.90)
-    assert 65_000 <= effective_prompt_ceiling <= 72_000
-
-
-def test_summarizer_budget_is_never_raised_above_what_was_configured():
-    generous = llm_core._deadline_aware_summarizer_budget(
-        configured_budget=45_000, remaining_ms=300_000
-    )
-
-    assert generous == 45_000
-
-
-def test_summarizer_budget_is_unchanged_without_a_deadline():
-    """remaining_ms=-1 is the no-scope sentinel used by the caller."""
-    assert (
-        llm_core._deadline_aware_summarizer_budget(
-            configured_budget=45_000, remaining_ms=-1
-        )
-        == 45_000
-    )
+    assert words * 0.20 * 1.1 < seconds - 3
+    assert words * 0.20 > (seconds - 3) * 0.7
+    assert words < llm_core._answer_word_limit(int(seconds * 1000), from_law=True)
 
 
 def test_structured_summarizer_reserves_execution_time_while_coalescing(monkeypatch):
@@ -219,11 +177,12 @@ class _DummyMessage:
     response_metadata: dict = {}
 
 
-def test_a_cramped_stage_4_actually_ships_a_smaller_prompt(monkeypatch):
-    """End to end: the incident's remaining budget must shrink the prompt."""
+def test_a_cramped_stage_4_asks_for_a_short_answer_from_the_same_evidence(monkeypatch):
+    """End to end: little time must shorten the answer and leave its sources whole."""
     captured: dict = {}
 
     monkeypatch.setattr(llm_core, "llm_cache", _DummyCache())
+    monkeypatch.setattr(llm_core, "SUMMARIZER_PROMPT_BUDGET_MAX_CHARS", 100_000)
     monkeypatch.setattr(llm_core, "get_llm_for_stage", lambda *_a, **_k: object())
     monkeypatch.setattr(llm_core, "_log_usage_for_message", lambda *_a, **_k: None)
     monkeypatch.setattr(llm_core.metrics, "log_llm_call", lambda *_a, **_k: None)
@@ -251,4 +210,7 @@ def test_a_cramped_stage_4_actually_ships_a_smaller_prompt(monkeypatch):
         llm_core.llm_summarize_structured(**kwargs)
 
     roomy_prompt, cramped_prompt = captured["prompts"]
-    assert len(cramped_prompt) < len(roomy_prompt)
+    assert "ANSWER LENGTH CONTRACT" not in roomy_prompt
+    assert "Write at most 50 words" in cramped_prompt
+    for text in ("stat line", "domain ", "passage ", "2026-"):
+        assert cramped_prompt.count(text) == roomy_prompt.count(text)

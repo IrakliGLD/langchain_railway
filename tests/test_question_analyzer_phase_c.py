@@ -2000,7 +2000,9 @@ def test_llm_summarize_structured_deep_mode_uses_summarizer_prompt_budget(monkey
 
     captured = {}
 
-    def _capture_budget(prompt, label, *, budget_override=None, truncation_priority=None):
+    def _capture_budget(
+        prompt, label, *, budget_override=None, truncation_priority=None, source_floor_share=0.0
+    ):
         captured.setdefault("calls", []).append({
             "label": label,
             "budget_override": budget_override,
@@ -2195,7 +2197,7 @@ def test_structured_summarizer_compacts_stats_and_preview_before_prompt_budget(
     stats_chars = int(pre_census.split("statistics_chars=", 1)[1].split()[0])
     preview_chars = int(pre_census.split("data_preview_chars=", 1)[1].split()[0])
     assert 18000 < stats_chars <= 36000
-    assert preview_chars <= 12000
+    assert 24000 < preview_chars <= 30000
     assert "causal-required" in captured["prompt"]
     assert "correlation-required" in captured["prompt"]
     assert "derived-required" in captured["prompt"]
