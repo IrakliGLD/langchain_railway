@@ -158,6 +158,7 @@ from contracts.report_research import (
     ReportResearchPlanDraft,
 )
 from contracts.report_sections import ReportSectionDraft
+from core.provider_clients import IncompleteReply
 from core.provider_invocation import ProviderInvocationRuntime
 from knowledge.sql_example_selector import get_relevant_examples
 from skills.loader import (
@@ -4114,7 +4115,7 @@ def llm_plan_report_research(
             payload = _extract_json_payload(
                 raw_payload
                 if isinstance(raw_payload, str)
-                else _message_text(raw_payload)
+                else _whole_message_text(raw_payload)
             )
         if not isinstance(payload, dict):
             raise ValueError("Report research planner must return an object.")
@@ -4773,6 +4774,31 @@ _REPORT_WORD_BUDGET_RULES = (
 )
 
 
+def _whole_message_text(message: Any) -> str:
+    """The text of a reply that the model finished."""
+    cut_off = getattr(message, "cut_off", None)
+    if cut_off:
+        raise IncompleteReply(f"The provider ended the reply early: {cut_off}")
+    return _message_text(message)
+
+
+def _report_document_payload(message: Any) -> dict[str, Any]:
+    """Read a draft from the reply's text.
+
+    A reply that was cut off, or holds no object at all, gives an empty draft. That fails validation, so the bounded
+    repair stage writes the sections again. Raising here would end the whole report instead.
+    """
+
+    try:
+        return _extract_json_payload(_whole_message_text(message))
+    except ValueError:
+        log.warning(
+            "Report document reply holds no whole JSON object: finish_reason=%s",
+            _response_diagnostics(message)[0],
+        )
+        return {}
+
+
 def _invoke_report_document_contract(
     *,
     cache_input: str,
@@ -4860,11 +4886,9 @@ def _invoke_report_document_contract(
             elif isinstance(parsed, dict):
                 payload = dict(parsed)
             else:
-                payload = _extract_json_payload(
-                    _message_text(message.get("raw"))
-                )
+                payload = _report_document_payload(message.get("raw"))
         else:
-            payload = _extract_json_payload(_message_text(message))
+            payload = _report_document_payload(message)
         payload.update(bindings)
         try:
             result = result_type.model_validate(payload)
