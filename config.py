@@ -183,6 +183,25 @@ SESSION_SIGNING_SECRET = _read_secret_env("ENAI_SESSION_SIGNING_SECRET", "SESSIO
 EVALUATE_ADMIN_SECRET = _read_secret_env("ENAI_EVALUATE_SECRET", "EVALUATE_ADMIN_SECRET")
 ENAI_AUTH_MODE = (os.getenv("ENAI_AUTH_MODE", "gateway_only").strip().lower() or "gateway_only")
 ENAI_DEPLOYMENT_ENV = (os.getenv("ENAI_DEPLOYMENT_ENV", "development").strip().lower() or "development")
+RELEASE_ENVIRONMENT = ENAI_DEPLOYMENT_ENV in {"staging", "production"}
+
+
+def read_approved_calculations(raw, release):
+    """Settlements and forecasts stay off in a release until a specialist approves them by name."""
+    known = frozenset({"settlement", "forecast"})
+    if raw is None:
+        return frozenset() if release else known
+    names = frozenset(name.strip().lower() for name in raw.split(",") if name.strip())
+    if not names <= known:
+        raise RuntimeError("ENAI_APPROVED_CALCULATIONS accepts only: forecast, settlement")
+    return names
+
+
+# This version enforces only "settlement". A hosted service counts as a release even when its environment is misnamed.
+APPROVED_CALCULATIONS = read_approved_calculations(
+    os.getenv("ENAI_APPROVED_CALCULATIONS"),
+    RELEASE_ENVIRONMENT or bool(os.getenv("RAILWAY_ENVIRONMENT_ID")),
+)
 RELEASE_SHA = load_release_sha(environment_value=os.getenv("ENAI_RELEASE_SHA"))
 # The Railway service uses a fixed target port.  Keep the application bind
 # independent of Railway's injected dynamic PORT value so the process and

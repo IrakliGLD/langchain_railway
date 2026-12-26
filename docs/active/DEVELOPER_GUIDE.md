@@ -60,6 +60,8 @@ ENAI_DEPLOYMENT_ENV=test          # CI
 
 `/evaluate` is fail-safe: allowed only when `ENAI_DEPLOYMENT_ENV` ∈ {`development`, `test`} AND `ALLOW_EVALUATE_ENDPOINT=true`. Keep disabled in staging and production.
 
+`ENAI_APPROVED_CALCULATIONS` lists the calculations a deployment may publish: `settlement`, `forecast`, or both separated by a comma. When it is unset, staging, production and any Railway service publish neither, and development and test publish both. Any other name stops startup. Set it only after a specialist has signed off that calculation. This version enforces `settlement` only (contract payments such as a CfD payoff); forecasts are not affected. A switched-off calculation returns `evidence_unavailable` with a short explanation.
+
 ## Production Env Baselines
 
 ### Gateway-only
