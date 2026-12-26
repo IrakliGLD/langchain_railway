@@ -101,6 +101,7 @@ from config import (
     SUMMARIZER_MODEL,
     SUMMARIZER_PROMPT_BUDGET_MAX_CHARS,
     SUMMARIZER_REASONING_EFFORT,
+    SUMMARIZER_STATISTICS_MAX_CHARS,
 )
 from context import DB_SCHEMA_DOC
 from contracts.question_analysis import (
@@ -6198,8 +6199,27 @@ def _summarizer_stats_priority(label: str) -> int:
     return 10
 
 
-def _compact_summarizer_statistics(stats_hint: str, *, max_chars: int = 36000) -> str:
-    """Pack complete evidence blocks by semantic priority before prompt assembly."""
+def _left_out_statistics_note(headers: list[str]) -> str:
+    """Tell the model which statistics it does not see.
+
+    The names are not in capitals: the rules for a block are added when its
+    heading is in the text, and these blocks are not there.
+    """
+    names = [header.strip("- ").split("(")[0].strip().capitalize() for header in headers]
+    return (
+        f"...[left out, no space: {'; '.join(names)}. Do not conclude from their absence that "
+        "something does not exist or did not happen.]..."
+    )
+
+
+def _compact_summarizer_statistics(
+    stats_hint: str, *, max_chars: int = SUMMARIZER_STATISTICS_MAX_CHARS
+) -> str:
+    """Pack complete evidence blocks by semantic priority before prompt assembly.
+
+    ``max_chars`` is for the blocks. The note about those left out comes on top,
+    so that it never costs a block.
+    """
 
     text = str(stats_hint or "")
     if len(text) <= max_chars:
@@ -6231,6 +6251,8 @@ def _compact_summarizer_statistics(stats_hint: str, *, max_chars: int = 36000) -
         compacted = _truncate_text(text, max_chars)
     else:
         compacted = "\n\n".join(part for _position, part in sorted(selected))
+        if omitted:
+            compacted = _left_out_statistics_note(omitted) + "\n\n" + compacted
     log.info(
         "Summarizer statistics compacted: input_chars=%d output_chars=%d omitted_blocks=%d",
         len(text),
