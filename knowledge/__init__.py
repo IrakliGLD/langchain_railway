@@ -553,11 +553,22 @@ def compact_knowledge_json(
     budget = max(256, int(max_chars)) if max_chars is not None else max(256, len(raw))
     query_terms = _search_terms(query)
     candidates: List[Tuple[int, int, str, str]] = []
+    headings_above: Dict[Tuple[str, int], Dict[int, str]] = {}
     overlap_blocks_removed = 0
     for stem, content in payload.items():
         if not isinstance(content, str):
             continue
+        above: List[Tuple[int, int, str]] = []  # level, position, line
         for position, path, title, section in _markdown_sections(content):
+            heading = _MARKDOWN_HEADING_RE.match(section)
+            if heading:
+                level = len(heading.group(1))
+                above = [entry for entry in above if entry[0] < level]
+            headings_above[(str(stem), position)] = {place: line for _level, place, line in above}
+            if heading:
+                above.append((level, position, heading.group(0).strip()))
+                if section == heading.group(0).strip():
+                    continue  # it comes with the sections below it
             section, removed = _remove_exact_overlap(section, exclude_text)
             overlap_blocks_removed += removed
             if not section:
@@ -566,26 +577,26 @@ def compact_knowledge_json(
             candidates.append((score, -position, str(stem), section))
 
     # Highest-relevance sections pack first; source keys keep provenance visible.
+    # A section brings the headings above it: "Price" alone does not say of which model.
     candidates.sort(reverse=True)
-    selected: Dict[str, List[Tuple[int, str]]] = {}
+    selected: Dict[str, Dict[int, str]] = {}
+    selected_sections = 0
+
+    def _rendered(parts_by_stem: Dict[str, Dict[int, str]]) -> Dict[str, str]:
+        return {
+            stem: "\n\n".join(text for _position, text in sorted(parts.items()))
+            for stem, parts in parts_by_stem.items()
+        }
+
     for _score, negative_position, stem, section in candidates:
         position = -negative_position
-        trial = {
-            key: "\n\n".join(text for _position, text in sorted(parts))
-            for key, parts in selected.items()
-        }
-        trial.setdefault(stem, "")
-        trial_sections = list(selected.get(stem, [])) + [(position, section)]
-        trial[stem] = "\n\n".join(text for _position, text in sorted(trial_sections))
-        encoded = json.dumps(trial, indent=2, ensure_ascii=False)
-        if len(encoded) <= budget:
-            selected.setdefault(stem, []).append((position, section))
+        parts = {**headings_above[(stem, position)], **selected.get(stem, {}), position: section}
+        trial = {**selected, stem: parts}
+        if len(json.dumps(_rendered(trial), indent=2, ensure_ascii=False)) <= budget:
+            selected = trial
+            selected_sections += 1
 
-    result_payload = {
-        stem: "\n\n".join(text for _position, text in sorted(parts))
-        for stem, parts in selected.items()
-        if parts
-    }
+    result_payload = _rendered(selected)
     result = json.dumps(result_payload, indent=2, ensure_ascii=False)
     log.info(
         "Knowledge compaction: input_chars=%d output_chars=%d selected_sources=%d "
@@ -593,7 +604,7 @@ def compact_knowledge_json(
         len(raw),
         len(result),
         len(result_payload),
-        sum(len(parts) for parts in selected.values()),
+        selected_sections,
         overlap_blocks_removed,
         budget,
     )

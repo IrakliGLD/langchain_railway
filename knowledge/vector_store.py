@@ -20,6 +20,7 @@ from contracts.vector_knowledge import (
     VectorRetrievalFilters,
 )
 from core.db_gateway import database_connection
+from knowledge.legal_terms import DEFINITIONS_HEADING
 from knowledge.revisions import VISIBLE, read_params
 
 log = logging.getLogger("Enai")
@@ -1223,5 +1224,49 @@ class KnowledgeVectorStore:
             _resolve_engine(), operation="vector_reference_fetch", begin=True, read_only=True
         ) as conn:
             rows = conn.execute(sql, {**params, **read_params()}).mappings().all()
+
+        return [_row_to_chunk_record(row, similarity_score=None) for row in rows]
+
+    def fetch_definition_chunks(self) -> List[VectorChunkRecord]:
+        """Fetch the articles in which the laws define their terms."""
+        if not _check_phase_b1_columns_present():
+            return []
+        sql = text(
+            f"""
+            select
+                c.id::text as id,
+                c.document_id::text as document_id,
+                d.title as document_title,
+                d.document_type as document_type,
+                d.issuer as document_issuer,
+                d.logical_key as source_key,
+                c.chunk_index,
+                c.section_title,
+                c.section_path,
+                c.article_number,
+                c.chapter_number,
+                c.parent_chapter,
+                c.section_kind,
+                c.outgoing_refs,
+                c.page_start,
+                c.page_end,
+                c.text_content,
+                c.token_count,
+                c.language,
+                c.topics,
+                c.metadata
+            from {self.schema}.document_chunks c
+            join {self.schema}.documents d on d.id = c.document_id
+            where {VISIBLE}
+              and c.section_title like :heading
+            order by d.logical_key, c.chunk_index
+            """
+        )
+        with database_connection(
+            _resolve_engine(), operation="vector_definition_fetch", begin=True, read_only=True
+        ) as conn:
+            rows = conn.execute(
+                sql, {"heading": f"%{DEFINITIONS_HEADING}%", **read_params()}
+            ).mappings().all()
 
         return [_row_to_chunk_record(row, similarity_score=None) for row in rows]

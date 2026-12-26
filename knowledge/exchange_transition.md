@@ -8,6 +8,7 @@ Citation rule: when citing Article 17^4 in answers, name the document explicitly
 
 Related source:
 - **Electricity (Capacity) Market Rules** (Ministerial Order No. 77, August 30, 2006), Article 10^2: exchange trading authorization refers to the Article 17^4 buyer/seller lists in the Electricity Market Model Concept
+- Electricity Market Model Concept, Article 16(4), and Electricity Day-Ahead and Intraday Market Rules (GNERC Resolution No. 46), Article 59(1²): suspension of the intraday market
 - Electricity (Capacity) Market Rules Articles 13-14: monthly balancing settlement continues during the exchange transition
 
 ---
@@ -22,6 +23,14 @@ During this period, wholesale electricity can be bought and sold:
 - through balancing electricity settlement under the 2006 market rules
 
 This is a hybrid period, not the final target market model.
+
+### Which exchange market operates when
+
+The exchange has two markets with similar Georgian names. Do not mix them up:
+- day-ahead market („დღით ადრე ბაზარი“): trade by auction on the day before physical delivery. It operates throughout the transition; no suspension applies to it.
+- intraday market („დღიური ბაზარი“): continuous trade after the day-ahead market closes. Its operation is suspended from October 1, 2026 to July 1, 2027. It operated from July 1, 2024 to October 1, 2026 and operates again from July 1, 2027.
+
+Source: Article 16(4) of the Electricity Market Model Concept.
 
 ---
 
@@ -121,6 +130,7 @@ Forecasts or policy answers that cross July 1, 2027 must flag the structural bre
 
 In internal data:
 - exchange segment appears only from July 2024
+- from October 1, 2026 to July 1, 2027 exchange trade is day-ahead only, because the intraday market is suspended
 - exchange volumes are not the same as total wholesale trade
 - exchange prices should not be treated as a complete system marginal price during 2024-2027
 - balancing-price analysis remains governed by `balancing_price.md`
@@ -148,5 +158,6 @@ When answering:
 2. Say exchange trading is voluntary.
 3. Explain that monthly balancing continues.
 4. Mention that only buyers/sellers eligible under Article 17^4 of the Electricity Market Model Concept may trade.
-5. If the question asks about final target model, distinguish it from the transition.
-6. Include source names when referring to articles: use "Article 17^4 of the Electricity Market Model Concept" and, where relevant, "Article 10^2 of the Electricity (Capacity) Market Rules."
+5. When the question is about how the exchange works, compares the transition with the target model, or asks what applies now, say that the intraday market is suspended from October 1, 2026 to July 1, 2027, and that the day-ahead market is not.
+6. If the question asks about final target model, distinguish it from the transition.
+7. Include source names when referring to articles: use "Article 17^4 of the Electricity Market Model Concept" and, where relevant, "Article 10^2 of the Electricity (Capacity) Market Rules."

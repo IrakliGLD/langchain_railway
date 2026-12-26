@@ -29,7 +29,14 @@ from contracts.vector_knowledge import (
     VectorRetrievalOutcome,
     VectorRetrievalTier,
 )
-from knowledge.vector_reference_parser import PARAGRAPH_NUMBER, canonical_paragraph_number, cited_document
+from knowledge.legal_terms import parse_definitions, terms_used
+from knowledge.library_documents import document_label
+from knowledge.vector_reference_parser import (
+    PARAGRAPH_NUMBER,
+    canonical_paragraph_number,
+    cited_document,
+    own_article_paragraphs,
+)
 from utils.provider_attempts import extract_failure_reason
 
 if TYPE_CHECKING:
@@ -204,6 +211,8 @@ class PackedVectorPrompt:
     # from the context bleed the packer deprioritises on purpose.
     dropped_primary_count: int = 0
     dropped_expansion_count: int = 0
+    # The terms whose definitions follow the passages.
+    defined_terms: tuple[str, ...] = ()
 
 
 def _extract_bridge_topics(
@@ -816,6 +825,9 @@ def retrieve_vector_knowledge(
         # ``reference_chunks`` until B.4 cutover.
         if get_reference_expansion_mode() != "off" and bundle.chunks:
             bundle.reference_chunks = resolve_reference_chunks(bundle, store=store)
+            bundle.definition_chunks = resolve_definition_chunks(bundle, store=store)
+        if _adjacency_mode() != "off" and bundle.chunks:
+            bundle.article_chunks = resolve_article_chunks(bundle, store=store)
         return bundle
     except Exception as exc:
         safe_reason = _safe_failure_reason(exc)
@@ -932,6 +944,16 @@ REFERENCE_EXPANSION_PER_ARTICLE_LIMIT = 3
 # The most chunks that one paragraph brings to be complete. More than 99 in 100
 # paragraphs of the legal texts fit; the others are lists of definitions.
 WHOLE_PARAGRAPH_LIMIT = 6
+
+# An article of up to this length comes whole when a part of it was found or
+# cited: the part alone does not show what the next point adds or excepts.
+WHOLE_ARTICLE_MAX_CHARS = 8_000
+
+# The space for the definitions of terms, besides that of the passages: within it
+# they pushed out a paragraph that an answer needed. Four real questions used 40 to
+# 53 defined names, 11,000 to 14,000 characters; those of a name that is like
+# another one take about 5,000.
+DEFINITIONS_MAX_CHARS = 5_000
 
 # The line that starts a paragraph: ``**პუნქტი 7.** ...``.
 _PARAGRAPH_START_RE = re.compile(rf"^[^\w\n]*პუნქტი\s+({PARAGRAPH_NUMBER})", re.MULTILINE)
@@ -1129,8 +1151,8 @@ def resolve_reference_chunks(
     Phase B.3 of the cross-reference plan: one-hop expansion via the
     canonical ``(document, article_number)`` lookup, in the document
     that the text names just before the reference, or in the citing one
-    when it names none.  Self-article refs are skipped (they resolve to the citing
-    chunk itself).  Chapter refs are deferred to B.5 — the store
+    when it names none.  Of its own article a chunk brings the paragraphs that
+    it cites and nothing else.  Chapter refs are deferred to B.5 — the store
     method for ``(document_id, chapter_number)`` lookup isn't built
     yet, and chapter cross-references account for only 13 of the 506
     refs across the live corpus.
@@ -1138,10 +1160,12 @@ def resolve_reference_chunks(
     Behaviour contract:
     - Iterate ``bundle.chunks`` and collect article-kind outgoing
       references, applying a per-chunk budget so a single chunk with
-      many refs can't blow the pack alone.
+      many refs can't blow the pack alone. The chunk's own article costs
+      nothing: there is one for each chunk, in the same database read.
     - Apply a total request budget across all top-K chunks combined.
     - Drop pairs whose resolved chunk is already present in
-      ``bundle.chunks`` (no self-shadow).
+      ``bundle.chunks`` (no self-shadow), or in ``bundle.paragraph_chunks``
+      when those are packed.
     - Skip a reference into a law that the library does not have: the
       same number in the citing document is an unrelated article.
     - Deduplicate ``(document, article_number)`` pairs across the
@@ -1166,16 +1190,29 @@ def resolve_reference_chunks(
             continue
         seen_chunks.add((doc_id, int(chunk.chunk_index or 0)))
 
+    # The prompt has the rest of the found paragraphs before any reference.
+    expanded = {
+        (chunk.document_id, chunk.chunk_index)
+        for chunk in (bundle.paragraph_chunks if get_adjacency_mode() == "on" else ())
+    }
+    seen_chunks |= expanded
+
     # Each cited article, with the paragraphs that the references to it name.
     # Its document is given by id if it is the citing one, otherwise by name.
     cited: dict[tuple[str, str], list[str]] = {}
     spellings: dict[tuple[str, str], list[str]] = {}
+    # Those cited from outside, which may bring more than the cited paragraphs.
+    followed: set[tuple[str, str]] = set()
     # Walk chunks in their retrieval order so per-chunk budgets apply
     # to the highest-scoring chunks first.
     for chunk in bundle.chunks:
         doc_id = str(chunk.document_id or "").strip()
         if not doc_id:
             continue
+        for paragraph in own_article_paragraphs(chunk.text_content) if chunk.article_number else ():
+            own = (doc_id, chunk.article_number)
+            spellings[own] = [chunk.article_number]
+            cited.setdefault(own, []).append(paragraph)
         per_chunk_count = 0
         # A reference that names a paragraph is more precise than one of a list
         # of articles, so it gets a lookup first.
@@ -1191,14 +1228,15 @@ def resolve_reference_chunks(
                 continue
             for named in _cited_documents(chunk, ref):
                 key = (named or doc_id, number)
-                if key not in cited:
+                if key not in followed:
                     # Only a new article costs a lookup.
                     if (
                         per_chunk_count >= REFERENCE_EXPANSION_PER_CHUNK_BUDGET
-                        or len(cited) >= REFERENCE_EXPANSION_TOTAL_BUDGET
+                        or len(followed) >= REFERENCE_EXPANSION_TOTAL_BUDGET
                     ):
                         continue
-                    cited[key] = []
+                    followed.add(key)
+                    cited.setdefault(key, [])
                     spellings[key] = _article_spellings(named, number)
                     per_chunk_count += 1
                 if ref.sub_number:
@@ -1235,15 +1273,109 @@ def resolve_reference_chunks(
     references: list[VectorChunkRecord] = []
     for key, paragraphs in cited.items():
         article = next((articles[(key[0], number)] for number in spellings[key] if (key[0], number) in articles), [])
-        parts = [
-            [chunk for chunk in part if (chunk.document_id, int(chunk.chunk_index or 0)) not in seen_chunks]
-            for part in _cited_part_first(article, paragraphs)
-        ]
-        brought = parts[0][:WHOLE_PARAGRAPH_LIMIT]
-        brought += parts[1][: max(0, REFERENCE_EXPANSION_PER_ARTICLE_LIMIT - len(brought))]
+        cited_part, rest = _cited_part_first(article, paragraphs)
+        brought = [chunk for chunk in cited_part if (chunk.document_id, chunk.chunk_index) not in seen_chunks]
+        brought = brought[:WHOLE_PARAGRAPH_LIMIT]
+        if key in followed:
+            in_prompt = sum((chunk.document_id, chunk.chunk_index) in expanded for chunk in cited_part)
+            rest = [chunk for chunk in rest if (chunk.document_id, chunk.chunk_index) not in seen_chunks]
+            brought += rest[: max(0, REFERENCE_EXPANSION_PER_ARTICLE_LIMIT - len(brought) - in_prompt)]
         seen_chunks.update((chunk.document_id, int(chunk.chunk_index or 0)) for chunk in brought)
         references.extend(brought)
     return references
+
+
+def resolve_article_chunks(
+    bundle: Optional[VectorKnowledgeBundle],
+    *,
+    store: "KnowledgeVectorStore" | None = None,
+) -> list[VectorChunkRecord]:
+    """Return the rest of each short article that was found or cited.
+
+    Found articles first, then cited ones, each in reading order. An article of
+    more than ``WHOLE_ARTICLE_MAX_CHARS`` gives nothing.
+    """
+    if bundle is None or bundle.unavailable:
+        return []
+    known = [*bundle.chunks, *bundle.paragraph_chunks, *bundle.reference_chunks]
+    wanted = list(
+        dict.fromkeys(
+            (chunk.document_id, chunk.article_number)
+            for chunk in [*bundle.chunks, *bundle.reference_chunks]
+            if chunk.document_id and chunk.article_number
+        )
+    )
+    if not wanted:
+        return []
+    if store is None:
+        from knowledge.vector_store import KnowledgeVectorStore
+
+        store = KnowledgeVectorStore()
+    try:
+        fetched = store.fetch_chunks_by_article(wanted)
+    except Exception as exc:
+        log.warning("Article expansion failed; continuing without it: %s", exc)
+        return []
+
+    articles: dict[tuple[str, str], list[VectorChunkRecord]] = defaultdict(list)
+    for chunk in sorted(fetched, key=lambda chunk: int(chunk.chunk_index or 0)):
+        articles[(chunk.document_id, chunk.article_number)].append(chunk)
+    seen = {chunk.id for chunk in known}
+    return [
+        chunk
+        for key in wanted
+        if sum(len(part.text_content) for part in articles[key]) <= WHOLE_ARTICLE_MAX_CHARS
+        for chunk in articles[key]
+        if chunk.id not in seen
+    ]
+
+
+def resolve_definition_chunks(
+    bundle: Optional[VectorKnowledgeBundle],
+    *,
+    store: "KnowledgeVectorStore" | None = None,
+) -> list[VectorChunkRecord]:
+    """Return the articles in which the laws define their terms."""
+    if bundle is None or bundle.unavailable or not bundle.chunks:
+        return []
+    if store is None:
+        from knowledge.vector_store import KnowledgeVectorStore
+
+        store = KnowledgeVectorStore()
+    try:
+        return list(store.fetch_definition_chunks())
+    except Exception as exc:
+        log.warning("Definitions could not be read; continuing without them: %s", exc)
+        return []
+
+
+def _format_definitions(
+    passages: str, definition_chunks: list[VectorChunkRecord], *, max_chars: int
+) -> tuple[str, list[str]]:
+    """Return the definitions of the terms that ``passages`` use, and the terms.
+
+    The terms easiest to mix up come first; what does not fit in ``max_chars`` is left
+    out, and so is a definition that is among the passages already.
+    """
+    heading = "LEGAL_DEFINITIONS (terms of the passages above, as the laws define them):"
+    size = len(heading)
+    entries: dict[str, list[str]] = defaultdict(list)
+    names: list[str] = []
+    found = _normalized_text(passages)
+    for item in terms_used(passages, parse_definitions(definition_chunks)):
+        if _normalized_text(item.definition) in found:
+            continue
+        source = f"{document_label(item.chunk)} | section: {item.chunk.section_title}"
+        entry = f"- {item.term} − {item.definition}"
+        cost = len(entry) + 1 + (0 if source in entries else len(source) + 1)
+        if size + cost > max_chars:
+            continue
+        size += cost
+        entries[source].append(entry)
+        names.append(item.term)
+    if not names:
+        return "", []
+    return "\n".join([heading, *(line for source, lines in entries.items() for line in (source, *lines))]), names
 
 
 def _format_chunk_header(
@@ -1257,7 +1389,7 @@ def _format_chunk_header(
     expansion chunks can flag context-vs-match for the LLM
     (``adjacent`` for Phase A.3, ``referenced`` for Phase B.4).
     """
-    header = f"[{index}] {chunk.document_title or chunk.source_key}"
+    header = f"[{index}] {document_label(chunk)}"
     if chunk.document_type:
         header += f" | type: {chunk.document_type}"
     section_label = chunk.section_title or chunk.section_path
@@ -1308,6 +1440,8 @@ def _sort_adjacent_by_parent_score(
 
 
 def _cites_article(chunk: VectorChunkRecord, document_id: str, source_key: str, article: str) -> bool:
+    if (chunk.document_id, chunk.article_number) == (document_id, article) and own_article_paragraphs(chunk.text_content):
+        return True
     for ref in chunk.outgoing_refs or []:
         if getattr(ref.kind, "value", str(ref.kind or "")) != "article":
             continue
@@ -1329,6 +1463,11 @@ def _sort_references_by_parent_score(
     that part of every article before the rest of any, so that when the pack
     budget is tight one article does not use it all.
 
+    The article of a primary that cites its own paragraphs starts with
+    ``REFERENCE_EXPANSION_PER_ARTICLE_LIMIT`` chunks before the others take a
+    turn: what was found cannot be understood without them, and half a
+    paragraph may lack the very item that is cited.
+
     A reference chunk is considered the target of any primary chunk whose
     ``outgoing_refs`` cite its article in its document.  A reference cited
     by multiple primaries takes the highest score.
@@ -1336,7 +1475,13 @@ def _sort_references_by_parent_score(
     if not reference_chunks:
         return []
     scored = []
-    turns: Counter[tuple[str, str]] = Counter()
+    turns: Counter[tuple[str, str]] = Counter(
+        {
+            (primary.document_id, primary.article_number): -REFERENCE_EXPANSION_PER_ARTICLE_LIMIT
+            for primary in primary_chunks
+            if primary.article_number and own_article_paragraphs(primary.text_content)
+        }
+    )
     for ref_chunk in reference_chunks:
         best_score = 0.0
         ref_article = str(ref_chunk.article_number or "").strip()
@@ -1383,11 +1528,19 @@ def pack_vector_knowledge_for_prompt(
        remaining budget when ``VECTOR_REFERENCE_EXPANSION_MODE == "on"``.
        Higher signal than adjacency because the citing chunk
        *deliberately* referred to them. Tagged ``| referenced``.
-    4. **Adjacency** (``bundle.adjacent_chunks``) — siblings by
+    4. **The rest of short articles** (``bundle.article_chunks``) that were
+       found or cited. Packed when ``VECTOR_ADJACENCY_MODE == "on"``, tagged
+       ``| adjacent``.
+    5. **Adjacency** (``bundle.adjacent_chunks``) — siblings by
        ``chunk_index``. Packed last because they're "context bleed"
        rather than an intentional cross-reference. Packed under the
        remaining budget when ``VECTOR_ADJACENCY_MODE == "on"``. Tagged
        ``| adjacent``.
+
+    After the passages come the definitions (``bundle.definition_chunks``) that
+    the laws give to the terms used in them, when
+    ``VECTOR_REFERENCE_EXPANSION_MODE == "on"``. They take up to
+    ``DEFINITIONS_MAX_CHARS`` besides ``max_chars``.
 
     Either expansion list is independently env-gated; either can be
     "off" while the other is "on". Both gated off → byte-identical to
@@ -1468,6 +1621,9 @@ def pack_vector_knowledge_for_prompt(
         )
         _try_pack_expansion(ordered_refs, tag="referenced")
 
+    if not dropped_primary and get_adjacency_mode() == "on":
+        _try_pack_expansion(bundle.article_chunks, tag="adjacent")
+
     # Phase A.3 cutover: pack adjacency chunks last under remaining budget.
     if not dropped_primary and get_adjacency_mode() == "on" and bundle.adjacent_chunks:
         ordered_adj = _sort_adjacent_by_parent_score(
@@ -1475,12 +1631,19 @@ def pack_vector_knowledge_for_prompt(
         )
         _try_pack_expansion(ordered_adj, tag="adjacent")
 
+    definitions, defined_terms = "", []
+    if get_reference_expansion_mode() == "on" and bundle.definition_chunks:
+        definitions, defined_terms = _format_definitions(
+            "\n".join(parts[1:]), list(bundle.definition_chunks), max_chars=DEFINITIONS_MAX_CHARS
+        )
+
     return PackedVectorPrompt(
-        prompt="\n\n".join(parts),
+        prompt="\n\n".join([*parts, definitions] if definitions else parts),
         headers=headers,
         truncated=truncated,
         dropped_primary_count=dropped_primary,
         dropped_expansion_count=dropped_expansion,
+        defined_terms=tuple(defined_terms),
     )
 
 

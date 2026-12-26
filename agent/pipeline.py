@@ -137,6 +137,7 @@ from core.db_work_coordinator import (
     db_work_coordinator,
 )
 from core.query_executor import ENGINE
+from knowledge.library_documents import document_label
 from knowledge.vector_retrieval import (
     pack_vector_knowledge_for_prompt,
     retrieve_vector_knowledge,
@@ -688,17 +689,17 @@ def _resolve_vector_retrieval_tier(
     is_conceptual: bool = False,
     topics=None,
     answers_from_data: bool = False,
-    lists_from_law: bool = False,
+    answers_from_law: bool = False,
 ) -> VectorRetrievalTier:
     """Decide how much vector-retrieval effort a query warrants.
 
     Policy (see Phase D spec §15):
 
+    * ``answers_from_law=True`` → ``FULL`` whatever the answer kind and render
+      style — the answer is written from the retrieved passages, so they are
+      its evidence and not background. The bullets below apply to the rest.
     * KNOWLEDGE / EXPLANATION → ``FULL`` — the retrieved passages *are*
       the answer (knowledge) or the primary explanatory backing.
-    * LIST with ``lists_from_law=True`` → ``FULL`` whatever the render style —
-      the items are enumerated from the retrieved legal passages, so this LIST
-      is a knowledge answer and not a data shape.
     * CLARIFY → ``SKIP`` — no data to ground, no knowledge to cite.
     * Data shapes (SCALAR / LIST / TIMESERIES / COMPARISON / FORECAST /
       SCENARIO) with ``DETERMINISTIC`` render → ``SKIP`` — the generic
@@ -730,6 +731,12 @@ def _resolve_vector_retrieval_tier(
     if PIPELINE_MODE == "fast":
         return VectorRetrievalTier.SKIP
 
+    # The answer kind says what shape the answer has, not where it comes from.
+    # A comparison of market rules is a COMPARISON with no data behind it: on
+    # 2026-12-25 one was written from two passages.
+    if answers_from_law:
+        return VectorRetrievalTier.FULL
+
     # CLARIFY -> SKIP rests on "no data to ground, no knowledge to cite". That
     # premise is stale for the questions retail_routing overrides: they carry a
     # clarify-shaped answer_kind but are answered FROM DATA, on the domain
@@ -744,9 +751,6 @@ def _resolve_vector_retrieval_tier(
         return VectorRetrievalTier.SKIP
 
     if answer_kind in (AnswerKind.KNOWLEDGE, AnswerKind.EXPLANATION):
-        return VectorRetrievalTier.FULL
-
-    if answer_kind == AnswerKind.LIST and lists_from_law:
         return VectorRetrievalTier.FULL
 
     topic_set = (
@@ -2620,16 +2624,18 @@ def _resolve_vector_tier(ctx: QueryContext) -> "VectorRetrievalTier":
     # clarify-shaped question to the data path, read here so the tier cannot
     # disagree with the route taken one step later.
     _answers_from_data = is_retail_data_question(ctx) or is_data_backed_ambiguous_question(ctx)
+    # The route itself, from the functions that store it right after Stage 0.3.
+    _answers_from_law = (
+        _derive_response_mode(ctx) == ResponseMode.KNOWLEDGE_PRIMARY
+        and _derive_resolution_policy(ctx) == ResolutionPolicy.ANSWER
+    )
     _retrieval_tier = _resolve_vector_retrieval_tier(
         answer_kind=ctx.effective_answer_kind,
         render_style=(_qa_for_tier.render_style if _qa_for_tier is not None else None),
         is_conceptual=bool(ctx.is_conceptual),
         topics=_candidate_topic_names,
         answers_from_data=_answers_from_data,
-        lists_from_law=(
-            _qa_for_tier is not None
-            and _qa_for_tier.classification.query_type.value in _ALWAYS_KNOWLEDGE_TYPES
-        ),
+        answers_from_law=_answers_from_law,
     )
     ctx.vector_retrieval_tier = _retrieval_tier
     if _retrieval_tier == VectorRetrievalTier.SKIP:
@@ -2768,9 +2774,9 @@ def _run_vector_knowledge_stage(
             if packed_vector_knowledge is not None
             else ""
         )
-        top_sources = [chunk.document_title or chunk.source_key for chunk in bundle.chunks[:3]]
+        top_sources = [document_label(chunk) for chunk in bundle.chunks[:3]]
         top_sections = [
-            f"{chunk.document_title or chunk.source_key} | {chunk.section_title or chunk.section_path or f'chunk_{chunk.chunk_index}'}"
+            f"{document_label(chunk)} | {chunk.section_title or chunk.section_path or f'chunk_{chunk.chunk_index}'}"
             for chunk in bundle.chunks[:3]
         ]
         trace_detail(
@@ -2788,6 +2794,7 @@ def _run_vector_knowledge_stage(
             top_sections=top_sections,
             packed_chunk_count=(len(packed_vector_knowledge.headers) if packed_vector_knowledge is not None else 0),
             packed_sections=(packed_vector_knowledge.headers[:3] if packed_vector_knowledge is not None else []),
+            defined_terms=(list(packed_vector_knowledge.defined_terms) if packed_vector_knowledge is not None else []),
             packed_truncated=(packed_vector_knowledge.truncated if packed_vector_knowledge is not None else False),
             packed_prompt_chars=(
                 len(packed_vector_knowledge.prompt)
@@ -2849,7 +2856,7 @@ def _run_vector_knowledge_stage(
                 chunk.id for chunk in _hybrid.fused_chunks
             ]
             _fused_sections = [
-                f"{chunk.document_title or chunk.source_key} | "
+                f"{document_label(chunk)} | "
                 f"{chunk.section_title or chunk.section_path or f'chunk_{chunk.chunk_index}'}"
                 for chunk in _hybrid.fused_chunks[:6]
             ]
@@ -2897,7 +2904,7 @@ def _run_vector_knowledge_stage(
             from knowledge.vector_retrieval import get_adjacency_mode
 
             _adj_sections = [
-                f"{c.document_title or c.source_key} | "
+                f"{document_label(c)} | "
                 f"{c.section_title or c.section_path or f'chunk_{c.chunk_index}'}"
                 for c in bundle.adjacent_chunks[:6]
             ]
@@ -2913,6 +2920,7 @@ def _run_vector_knowledge_stage(
                 adjacency_mode=get_adjacency_mode(),
                 adjacent_chunk_count=len(bundle.adjacent_chunks),
                 paragraph_chunk_count=len(bundle.paragraph_chunks),
+                article_chunk_count=len(bundle.article_chunks),
                 adjacent_sections=_adj_sections,
                 would_be_packed_chars=_adj_packed_chars,
             )
@@ -2924,7 +2932,7 @@ def _run_vector_knowledge_stage(
             from knowledge.vector_retrieval import get_reference_expansion_mode
 
             _ref_sections = [
-                f"{c.document_title or c.source_key} | "
+                f"{document_label(c)} | "
                 f"{c.section_title or c.section_path or f'chunk_{c.chunk_index}'}"
                 for c in bundle.reference_chunks[:6]
             ]

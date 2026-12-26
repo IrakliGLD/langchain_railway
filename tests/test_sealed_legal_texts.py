@@ -63,6 +63,7 @@ READS = {
     "by words": lambda s: s.search_lexical_chunks(query_text="ბაზრის ოპერატორი", candidate_k=5, embedding_identity=PUBLISHED),
     "neighbours": lambda s: s.fetch_chunks_by_index([("00000000-0000-0000-0000-000000000001", 1)]),
     "cited articles": lambda s: s.fetch_chunks_by_article([("00000000-0000-0000-0000-000000000001", "5")]),
+    "definitions": lambda s: s.fetch_definition_chunks(),
     "count": lambda s: s.count_active_documents(),
 }
 
@@ -77,7 +78,7 @@ def test_every_read_admits_only_sealed_texts_in_force_today(statements, read):
     assert {"revision_start", "revision_end"} <= set(sql.compile().params)
 
 
-@pytest.mark.parametrize("name", ["by meaning", "by words", "neighbours", "cited articles"])
+@pytest.mark.parametrize("name", ["by meaning", "by words", "neighbours", "cited articles", "definitions"])
 def test_the_source_is_the_stable_name_and_not_the_revision_number(statements, name):
     READS[name](vector_store.KnowledgeVectorStore())
 

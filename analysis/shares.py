@@ -18,6 +18,56 @@ from core.query_executor import check_dataframe_memory
 
 log = logging.getLogger("Enai")
 
+# The sources of balancing electricity whose price is known, as answers call them.
+PRICED_SOURCES = {
+    "deregulated_ren": "deregulated renewables",
+    "regulated_hpp": "regulated HPP",
+    "regulated_new_tpp": "regulated new TPP",
+    "regulated_old_tpp": "regulated old TPP",
+}
+# The sources whose price is confidential.
+UNPRICED_SOURCES = "PPA/CfD/import"
+
+
+def unpriced_sources(df: pd.DataFrame) -> pd.DataFrame:
+    """Return, for each priced source and row, whether it sold without a price.
+
+    What such a source added to the balancing price is not known, so it stays in
+    the residual. A source that the table has no share or price column for is left
+    out: nothing is known about it.
+    """
+    return pd.DataFrame(
+        {
+            source: (pd.to_numeric(df[f"share_{source}"], errors="coerce") > 0)
+            & pd.to_numeric(df[f"price_{source}_gel"], errors="coerce").isna()
+            for source in PRICED_SOURCES
+            if {f"share_{source}", f"price_{source}_gel"} <= set(df.columns)
+        },
+        index=df.index,
+    )
+
+
+def mark_unpriced_sources(df: pd.DataFrame) -> pd.DataFrame:
+    """Say in each row what the residual holds, and clear contributions not known.
+
+    ``residual_includes`` names the confidential sources and every other source
+    that sold in that month without a price. The contribution of such a source is
+    empty, not 0: the price it sold at is missing, not free.
+    """
+    unpriced = unpriced_sources(df)
+    if unpriced.empty and not len(unpriced.columns):
+        return df
+    df = df.copy()
+    for source in unpriced.columns:
+        for column in (f"contribution_{source}_gel", f"contribution_{source}_usd"):
+            if column in df.columns:
+                df[column] = df[column].mask(unpriced[source])
+    df["residual_includes"] = [
+        " + ".join([UNPRICED_SOURCES, *(f"{PRICED_SOURCES[s]} (no price)" for s in unpriced.columns if row[s])])
+        for row in unpriced.to_dict(orient="records")
+    ]
+    return df
+
 
 def build_balancing_correlation_df(conn: Any) -> pd.DataFrame:
     """
@@ -459,7 +509,8 @@ def compute_entity_price_contributions(
         (s.qty_reg_old_tpp = 0 OR ep.price_regulated_old_tpp_gel IS NOT NULL)
       THEN TRUE ELSE FALSE END AS known_price_coverage_ok,
 
-      -- Residual (PPA + import contribution, not directly observable)
+      -- Residual: PPA, CfD and import, and any source above without a price in that
+      -- month. ``mark_unpriced_sources`` names them in ``residual_includes``.
       p.p_bal_gel - (
         COALESCE((s.qty_dereg_ren / NULLIF(s.total_qty,0)) * ep.price_deregulated_ren_gel, 0) +
         COALESCE((s.qty_reg_hpp / NULLIF(s.total_qty,0)) * ep.price_regulated_hpp_gel, 0) +
@@ -493,4 +544,4 @@ def compute_entity_price_contributions(
     res = conn.execute(text(sql_with_limit), params)
     df = pd.DataFrame(res.fetchall(), columns=list(res.keys()))
     check_dataframe_memory(df)
-    return df
+    return mark_unpriced_sources(df)

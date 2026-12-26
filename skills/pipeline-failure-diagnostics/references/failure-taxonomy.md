@@ -43,11 +43,13 @@ where `<X>` was correct and `<Y>` is "safer" (`KNOWLEDGE` or `TIMESERIES`). The 
 
 **Do**: narrow the override condition. When `llm_kind=LIST` and `query_type=regulatory_procedure`, trust the LLM at any confidence: the analyzer contract offers both LIST and KNOWLEDGE for that type, and `confidence` scores the classification, not the answer shape. For `conceptual_definition`, trust LIST only at `confidence ≥ 0.85`. Otherwise keep current behavior.
 
-**Also check the retrieval tier**: LIST is a data shape elsewhere, so a legal list used to be searched at LIGHT (two passages) or SKIP. `_resolve_vector_retrieval_tier` now gives it FULL.
+**Also check the retrieval tier**: LIST is a data shape elsewhere, so a legal list used to be searched at LIGHT (two passages) or SKIP. The same happened to a comparison of market rules (2026-12-25, two passages), and an ambiguous question answered from the law got none. `_resolve_vector_tier` now follows the answer route: `knowledge_primary` with policy `answer` gets FULL whatever the answer kind.
 
 **Also check the renderer**: `_enforce_atomic_conceptual_list` used to replace the whole answer with its claims, which dropped the scope, exceptions and article references (2026-12-24: a temporary-registration rule read as the general one). It now keeps the answer and adds the claims only when the answer shows no list.
 
-**Also check the writing time**: the model used to write every legal answer twice, in the answer and in `claims`. The second copy was 15–32% of four real list replies (2026-12-24), and both first runs hit the request deadline. A legal answer is now requested without `claims`, and a list names the law once above its items instead of after each one.
+**Also check the writing time**: the model used to write every legal answer twice, in the answer and in `claims`. The second copy was 15–32% of four real list replies (2026-12-24), and both first runs hit the request deadline. A legal answer is now requested without `claims`, and a list names the law once above its items instead of after each one. With the full search, two real comparisons still took 121 and 141 s at high effort (2026-12-25), so a legal answer now thinks at most at `medium`.
+
+**Also check the references**: the prompt said how to write an article reference but not that one is required, and one real comparison had none. `LEGAL REFERENCE CONTRACT` in the prompt now requires them, and `article_references` in the `answer_boundary` trace counts them.
 
 **OBSERVED** (2026-05-09): "who can trade on the exchange during transitory model" — LLM correctly emitted `LIST`, code overrode to `KNOWLEDGE`, narrative output added "Commercial Importers (Traders)" which was not in the source. Fix in progress (Phase 3 of the 2026-05 fix series).
 

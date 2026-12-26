@@ -31,7 +31,7 @@ When analyzing balancing electricity prices, present drivers in this order:
 For price driver queries, structure the answer as:
 
 1. **Composition**: List 2-3 main share changes with exact numbers. Cite correlation if available.
-2. **Source Price / Tariff Layer**: Cite exact regulated tariffs and deregulated renewable prices when present. Compare them to balancing price in the same period. Cite `contribution_*` values when present. Explain whether each component was pushing the weighted average up or down. Explain the residual import/PPA/CfD layer carefully. CfD_scheme has a confidential price like PPAs — its influence is visible through `share_cfd_scheme` and the `share_ppa_import_total` residual.
+2. **Source Price / Tariff Layer**: Cite exact regulated tariffs and deregulated renewable prices when present. Compare them to balancing price in the same period. Cite `contribution_*` values when present. Explain whether each component was pushing the weighted average up or down. Explain the residual carefully: it holds the sources that `residual_includes` names for that month, which are PPA/CfD/import and any other source whose price is missing. CfD_scheme has a confidential price like PPAs — its influence is visible through `share_cfd_scheme` and the `share_ppa_import_total` residual.
    When `REGULATED PLANT SALES` exists, use it to identify the active regulated HPP/TPP plants behind `regulated_hpp`, `regulated_new_tpp`, and `regulated_old_tpp`.
 3. **Exchange Rate**: Cite actual xrate change. Explain impact mechanism. Cite correlation if available.
 4. **Seasonal Patterns** (if applicable): Compare summer vs winter composition and price levels.

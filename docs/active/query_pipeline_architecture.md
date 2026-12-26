@@ -102,8 +102,8 @@ HTTP /ask
 │   → The analyzer's output is the contract. Downstream stages trust it.
 │
 ├─ Stage 0.3: vector knowledge retrieval (three-tier)
-│   ├─ KNOWLEDGE / EXPLANATION, or LIST for a regulatory/conceptual
-│   │    question → FULL (top-K=6, over-fetched candidate pool)
+│   ├─ KNOWLEDGE / EXPLANATION, or any answer written from the law
+│   │    (knowledge_primary) → FULL (top-K=6, over-fetched candidate pool)
 │   ├─ data + NARRATIVE → LIGHT (top-K=2, tighter candidate pool)
 │   └─ data + DETERMINISTIC, or CLARIFY → SKIP
 │
@@ -214,12 +214,13 @@ Active cross-check (`_cross_check_answer_kind`) compares the LLM-emitted `answer
 
 ### 3.3 Stage 0.3 — Vector Knowledge Retrieval
 
-Three-tier (`VectorRetrievalTier`): FULL for knowledge/explanation and for a
-LIST that answers a regulatory or conceptual question, LIGHT (top-K=2, tighter
-candidate pool, no boost-term expansion) for narrative data, SKIP for
-deterministic data and CLARIFY. The tier is computed by
-`_resolve_vector_retrieval_tier` from `answer_kind` + `render_style` (+ the
-query type for LIST). Dense candidates must first pass the raw-cosine threshold, then bounded deterministic
+Three-tier (`VectorRetrievalTier`): FULL for knowledge/explanation and for any
+answer written from the legal texts (`knowledge_primary` with policy `answer`),
+whatever its shape; LIGHT (top-K=2, tighter candidate pool, no boost-term
+expansion) for narrative data; SKIP for deterministic data and for a CLARIFY
+that goes back to the user. The tier is computed by
+`_resolve_vector_retrieval_tier` from the answer route first, then from
+`answer_kind` + `render_style`. Dense candidates must first pass the raw-cosine threshold, then bounded deterministic
 topic/domain/lexical signals reorder the survivors.
 
 `_select_vector_prompt_max_chars` sets how much of what was found reaches the
@@ -227,6 +228,19 @@ prompt. An answer written from the legal texts (`knowledge_primary`) gets the
 full `VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY` space whatever its question type.
 An answer written from data uses the passages as background and keeps the
 smaller limits.
+
+An article of up to `WHOLE_ARTICLE_MAX_CHARS` (8,000) comes whole when a part of it
+was found or cited (`resolve_article_chunks`). It is packed after the found and the
+cited paragraphs and before the neighbouring text, and follows `VECTOR_ADJACENCY_MODE`.
+
+After the passages come the laws' own definitions of the terms that the passages use
+(`LEGAL_DEFINITIONS`, up to `DEFINITIONS_MAX_CHARS`, besides the space for passages).
+Names that look alike come first.
+
+The balancing price table says in `residual_includes` which sources the residual of
+each month holds: PPA/CfD/import, and any source that sold without a price in the data.
+The contribution of such a source is empty, not 0, and months that hold different
+sources are not compared.
 
 **True hybrid retrieval (Phase 5, env-gated).** An independent PostgreSQL
 full-text arm queries a weighted `simple`-configuration `tsvector` over section
@@ -265,7 +279,9 @@ reranking are separate, evaluation-gated changes rather than cleanup work.
 
 **Cross-reference expansion (Phase A, env-gated).** Regulatory documents are riddled with cross-references like `მე-14 მუხლის მე-7 პუნქტი` ("paragraph 7 of article 14") that point to articles outside the top-K matched set. Phase A handles the cheapest slice — same-document adjacency — without any schema change. `resolve_adjacent_chunks` in [`knowledge/vector_retrieval.py`](../../knowledge/vector_retrieval.py) computes `(document_id, chunk_index ± 1)` for each top-K hit, deduplicates, excludes chunks already in the bundle, and fetches them via `KnowledgeVectorStore.fetch_chunks_by_index` using the existing `(document_id, chunk_index)` index. The result lives on `VectorKnowledgeBundle.adjacent_chunks`. Controlled by `VECTOR_ADJACENCY_MODE ∈ {off, shadow, on}` (default `off`): `shadow` fetches and emits a `stage_0_3_vector_knowledge_adjacency` trace event without changing pack output; `on` flips the pack function to append adjacency entries (tagged `| adjacent` in their header) after the primary chunks within the same `VECTOR_KNOWLEDGE_MAX_CHARS` budget. Primary chunks always win under budget pressure. The same setting controls `resolve_paragraph_chunks`: when a found chunk has only a part of a paragraph, such as the first items of a list, the rest of that paragraph is packed right after the primary chunks, before references and other neighbours. A paragraph of more than `WHOLE_PARAGRAPH_LIMIT` (6) chunks is left out; 99% of the paragraphs in the legal texts fit. See [`VECTOR_KNOWLEDGE_ROLLOUT.md`](VECTOR_KNOWLEDGE_ROLLOUT.md) "Adjacency expansion" for the rollout path.
 
-**Reference expansion (Phase B, env-gated).** Phase B parses each chunk's text at ingest time to populate `outgoing_refs` (canonical `(kind, number, sub_kind, sub_number)` tuples covering Georgian suffix-/prefix-ordinal forms, decimal articles, ordinal-word paragraph qualifiers, Roman chapter refs, English/Russian variants — see `knowledge/vector_reference_parser.py`). At retrieval, `resolve_reference_chunks` follows each top-K chunk's article-kind refs and resolves them via the `(document_id, article_number)` partial index. A reference is followed in the document that the text names just before it (`cited_document` in the parser: the Market Concept or the Law on Energy and Water Supply), otherwise in the citing one. A reference into a law that the library does not have is skipped, because the same number in the citing document is an unrelated article. A cited paragraph comes whole, up to 6 chunks. Self-article anchors (`ამ მუხლის`) are tagged at parse time and skipped by the resolver. External-code refs (`კოდექსი`) are rejected at parse time to prevent false positives. Controlled by `VECTOR_REFERENCE_EXPANSION_MODE ∈ {off, shadow, on}` (default `off`); when `on`, resolved chunks pack with `| referenced` tag before any adjacency entries (references are higher signal than adjacency siblings). Per-chunk budget 3, total request budget 10 prevent expansion avalanches. See [`VECTOR_KNOWLEDGE_ROLLOUT.md`](VECTOR_KNOWLEDGE_ROLLOUT.md) "Reference expansion" for the schema migration prerequisite, re-ingestion requirement, rollout path, and known limitations (chapter resolution deferred).
+**Reference expansion (Phase B, env-gated).** Phase B parses each chunk's text at ingest time to populate `outgoing_refs` (canonical `(kind, number, sub_kind, sub_number)` tuples covering Georgian suffix-/prefix-ordinal forms, decimal articles, ordinal-word paragraph qualifiers, Roman chapter refs, English/Russian variants — see `knowledge/vector_reference_parser.py`). At retrieval, `resolve_reference_chunks` follows each top-K chunk's article-kind refs and resolves them via the `(document_id, article_number)` partial index. A reference is followed in the document that the text names just before it (`cited_document` in the parser: the Market Concept or the Law on Energy and Water Supply), otherwise in the citing one. A reference into a law that the library does not have is skipped, because the same number in the citing document is an unrelated article. A cited paragraph comes whole, up to 6 chunks. Self-article anchors (`ამ მუხლის`) are tagged at parse time without the paragraph; see the next paragraph for those that name one. External-code refs (`კოდექსი`) are rejected at parse time to prevent false positives. Controlled by `VECTOR_REFERENCE_EXPANSION_MODE ∈ {off, shadow, on}` (default `off`); when `on`, resolved chunks pack with `| referenced` tag before any adjacency entries (references are higher signal than adjacency siblings). Per-chunk budget 3, total request budget 10 prevent expansion avalanches. See [`VECTOR_KNOWLEDGE_ROLLOUT.md`](VECTOR_KNOWLEDGE_ROLLOUT.md) "Reference expansion" for the schema migration prerequisite, re-ingestion requirement, rollout path, and known limitations (chapter resolution deferred).
+
+**Paragraphs of the same article.** `ამ მუხლის მე-2 პუნქტი` ("paragraph 2 of this article") is read from the chunk text during the search (`own_article_paragraphs`), not from the stored `outgoing_refs`, so the index did not have to be rebuilt. The cited paragraphs join `reference_chunks`, without the rest of the article and without using the lookup budgets, and the first three chunks of them are packed before other cited articles. Until 2026-12-26 they were skipped: an answer on registration documents had point 4.1 of Article 3 without point 2, which says whom it is for, and named the wrong companies. The opposite direction is not followed: a paragraph that adds to the found one by citing it (point 7 of the same article) comes only if the search finds it.
 
 ### 3.4 Response Mode + Resolution Policy (Inline)
 

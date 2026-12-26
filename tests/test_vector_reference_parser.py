@@ -716,3 +716,22 @@ def test_the_named_documents_are_in_the_library():
     from ingest_all_documents import DOCUMENTS
 
     assert set(LIBRARY_DOCUMENTS) <= {spec.source_key for spec in DOCUMENTS}
+
+
+@pytest.mark.parametrize(
+    "text, paragraphs",
+    [
+        ("ამ მუხლის მე-2 პუნქტის „გ“ და „დ“ ქვეპუნქტით", ["2"]),
+        ("ამ მუხლის მე-6 და მე-7 პუნქტებში მითითებულ", ["6", "7"]),
+        ("ამ მუხლის პირველი პუნქტით, წინამდებარე მუხლის 7.1 პუნქტით", ["1", "7(1)"]),
+        ("ამ მუხლის 1-ლი პუნქტით", ["1"]),
+        ("ამ მუხლის მე-4 პუნქტის „ა“ და ამ მუხლის მე-4 პუნქტის „ბ“", ["4"]),
+        ("ამ მუხლის მოთხოვნები", []),
+        ("ამ მუხლის მე-2 და 14-ე მუხლის მე-3 პუნქტით", []),
+        ("ამ წესების 25-ე მუხლის მე-6 პუნქტით", []),
+    ],
+)
+def test_the_paragraphs_of_its_own_article_that_a_text_cites(text, paragraphs):
+    from knowledge.vector_reference_parser import own_article_paragraphs
+
+    assert own_article_paragraphs(text) == paragraphs

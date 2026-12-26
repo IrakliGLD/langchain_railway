@@ -144,7 +144,7 @@ Contracts for Difference are introduced for new renewable power plant projects u
 
 ### How to distinguish
 - If the context is **renewable energy, capacity auctions, or new project development** → use the support scheme CfD definition
-- If the context is **market reform, transitional model, deregulation, or regulated tariff compensation** → use the Market Concept Design CfD definition
+- If the context is **market reform, transitional model, deregulation, or regulated tariff compensation** → use the Electricity Market Model Concept CfD definition
 - Do NOT conflate or merge these two uses in a single answer
 
 ---

@@ -63,6 +63,7 @@ Despite being formally called a "balancing market", the current system functions
 
 - Day-ahead exchange (GENEX) introduced in **July 2024**
 - Trade on exchange is **hourly**
+- The exchange also has an intraday market. It is suspended from October 1, 2026 to July 1, 2027; the day-ahead market is not
 - Exchange trading is **voluntary** during the July 1, 2024 to July 1, 2027 transition
 - Only the buyer/seller categories listed in Article 17^4 of the Electricity Market Model Concept can trade on the exchange
 - However:

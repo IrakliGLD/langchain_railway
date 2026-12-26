@@ -41,7 +41,7 @@ Other env vars relevant to retrieval:
 - `VECTOR_KNOWLEDGE_TOP_K=6` — top-K at retrieval tier FULL.
 - `VECTOR_KNOWLEDGE_MAX_CHARS=9000` — packing cap on the prompt section for
   answers written from data.
-- `VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY=30000` — packing cap for answers
+- `VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY=45000` — packing cap for answers
   written from the legal texts, whatever the question type.
 - `VECTOR_KNOWLEDGE_MIN_SIMILARITY=0.2` — minimum raw cosine similarity.
   Topic and lexical signals only rerank candidates that pass this gate.
@@ -206,6 +206,12 @@ Either expansion list is independently env-gated. Setting only references to `on
 - `REFERENCE_EXPANSION_TOTAL_BUDGET = 10` — across all primaries in a single request, at most 10 article lookups are issued. Caps the worst-case fan-out.
 
 The resolver respects the `VECTOR_KNOWLEDGE_MAX_CHARS` pack budget on top of these — even if the request budget allows 10 lookups, the pack function will drop individual resolved chunks that don't fit.
+
+**Definitions of terms.** The laws define their terms in one article and use them in all the others. With references on, each search also reads the articles headed `ტერმინთა განმარტება`, and the packer adds a `LEGAL_DEFINITIONS` section after the passages with the terms that the passages use (`knowledge/legal_terms.py`). Names that look alike come first, because those are the ones that get mixed up: „დღიური ბაზარი" (intraday) was told as the day-ahead market. The section takes up to `DEFINITIONS_MAX_CHARS` (5,000) besides `VECTOR_KNOWLEDGE_MAX_CHARS`. No re-ingestion is needed.
+
+**Names of the laws.** Passages show the official Georgian title and the English name from `knowledge/library_documents.py`, not the title in the index. A new document needs an entry there, under its `source_key`; `tests/test_official_titles.py` compares it with the heading of the file.
+
+**After an amendment.** Correct the background notes in `knowledge/*.md` together with the legal text. `tests/test_notes_follow_the_law.py` fails when a law suspends something between two dates and no note says so.
 
 #### Safe rollout path for reference expansion
 

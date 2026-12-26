@@ -231,3 +231,45 @@ def test_implied_ppa_cfd_price_rejects_incomplete_known_price_coverage():
     assert out.summary_source == "deterministic_residual_weighted_price_direct"
     assert "did not contain complete prices" in out.summary
     assert "GEL/MWh" not in out.summary
+
+
+def _remaining_price_context(**prices):
+    df = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2020-06-01", "2021-07-01"]),
+            "share_ppa_import_total": [0.995, 0.994],
+            "residual_contribution_ppa_import_gel": [72.7272, 66.6362],
+            "residual_contribution_ppa_import_usd": [25.225, 21.7686],
+            "share_regulated_old_tpp": [0.005, 0.006],
+            **prices,
+        }
+    )
+    return QueryContext(
+        query=(
+            "Calculate the weighted average balancing price for electricity from Renewable PPA, Import, "
+            "Thermal Generation PPA, and CfD Scheme for June 2020 and July 2021, only if "
+            "these entities collectively contribute 99% or more to the total balancing composition in those months."
+        ),
+        df=df,
+        cols=list(df.columns),
+        rows=[tuple(r) for r in df.itertuples(index=False, name=None)],
+        question_analysis=_residual_qa(),
+        question_analysis_source="llm_active",
+    )
+
+
+def test_a_month_with_an_unpriced_source_gets_no_remaining_price():
+    """Its residual also holds that source, so the division gives a wrong price."""
+    out = summarizer.summarize_data(_remaining_price_context(price_regulated_old_tpp_gel=[200.0, None]))
+
+    assert "- June 2020: remaining share" in out.summary
+    assert "- July 2021: remaining share" not in out.summary
+    assert "July 2021: not calculated" in out.summary
+    assert "regulated old" in out.summary.partition("not calculated")[2]
+
+
+def test_no_remaining_price_when_every_month_has_an_unpriced_source():
+    out = summarizer.summarize_data(_remaining_price_context(price_regulated_old_tpp_gel=[None, None]))
+
+    assert "weighted average remaining price" not in out.summary
+    assert "June 2020: not calculated" in out.summary

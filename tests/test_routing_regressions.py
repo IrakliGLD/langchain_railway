@@ -83,6 +83,7 @@ from agent import pipeline  # noqa: E402
 from agent.pipeline import _cross_check_answer_kind  # noqa: E402
 from contracts.question_analysis import (  # noqa: E402
     AnswerKind,
+    PreferredPath,
     QueryType,
     QuestionAnalysis,
     RenderStyle,
@@ -337,6 +338,112 @@ class TestLegalListRetrievalTier:
         pipeline._finalize_answer_kind(ctx)
 
         assert pipeline._resolve_vector_tier(ctx) == tier
+
+
+class TestLawAnswerRetrievalTier:
+    """The search size follows where the answer is written from, not its shape.
+
+    On 2026-12-25 a live comparison of market rules was answered from the law
+    alone, but COMPARISON is a data shape, so it got two passages.
+    """
+
+    @staticmethod
+    def _ctx(raw_query, query_type, answer_kind, path, render_style="narrative"):
+        qa = _make_qa(
+            raw_query=raw_query,
+            query_type=query_type,
+            answer_kind=answer_kind,
+            confidence=0.9,
+        )
+        qa.routing.preferred_path = PreferredPath(path)
+        qa.render_style = RenderStyle(render_style)
+        ctx = _make_ctx(qa)
+        pipeline._finalize_answer_kind(ctx)
+        return ctx
+
+    @pytest.mark.parametrize("render_style", ["narrative", "deterministic"])
+    @pytest.mark.parametrize(
+        ("query_type", "answer_kind"),
+        [
+            ("comparison", "comparison"),
+            ("forecast", "forecast"),
+            ("ambiguous", "clarify"),
+        ],
+    )
+    def test_answer_from_the_law_gets_full_retrieval(
+        self, query_type, answer_kind, render_style
+    ):
+        ctx = self._ctx(
+            "how do the rules for direct contracts and exchange trading differ?",
+            query_type,
+            answer_kind,
+            "knowledge",
+            render_style,
+        )
+
+        tier = pipeline._resolve_vector_tier(ctx)
+        pipeline._apply_response_mode(ctx)
+
+        assert ctx.effective_answer_kind == AnswerKind(answer_kind)
+        assert ctx.response_mode == pipeline.ResponseMode.KNOWLEDGE_PRIMARY
+        assert ctx.resolution_policy == pipeline.ResolutionPolicy.ANSWER
+        assert tier == VectorRetrievalTier.FULL
+
+    @pytest.mark.parametrize(
+        ("render_style", "tier"),
+        [
+            ("narrative", VectorRetrievalTier.LIGHT),
+            ("deterministic", VectorRetrievalTier.SKIP),
+        ],
+    )
+    def test_comparison_of_data_keeps_its_small_retrieval(self, render_style, tier):
+        ctx = self._ctx(
+            "compare hydro output in 2023 and 2024",
+            "comparison",
+            "comparison",
+            "tool",
+            render_style,
+        )
+
+        assert pipeline._resolve_vector_tier(ctx) == tier
+
+    def test_retail_comparison_routed_to_data_keeps_its_small_retrieval(self):
+        """The analyzer may propose the knowledge path for a retail question;
+        the pipeline answers it from data, so the passages are background.
+        """
+        ctx = self._ctx(
+            "compare the regulated supply tariff with the wholesale price for Telmico",
+            "comparison",
+            "comparison",
+            "knowledge",
+        )
+
+        tier = pipeline._resolve_vector_tier(ctx)
+        pipeline._apply_response_mode(ctx)
+
+        assert ctx.response_mode == pipeline.ResponseMode.DATA_PRIMARY
+        assert tier == VectorRetrievalTier.LIGHT
+
+    @pytest.mark.parametrize(
+        ("is_conceptual", "tier"),
+        [(True, VectorRetrievalTier.FULL), (False, VectorRetrievalTier.LIGHT)],
+    )
+    def test_rule_holds_when_the_analyzer_failed(self, is_conceptual, tier):
+        ctx = QueryContext(
+            query="compare direct contracts and exchange trading",
+            mode="light",
+            is_conceptual=is_conceptual,
+        )
+        pipeline._finalize_answer_kind(ctx)
+
+        assert ctx.effective_answer_kind == AnswerKind.COMPARISON
+        assert pipeline._resolve_vector_tier(ctx) == tier
+
+    @pytest.mark.parametrize("path", ["clarify", "reject"])
+    def test_question_sent_back_to_the_user_is_not_searched(self, path):
+        ctx = self._ctx("compare them", "ambiguous", "clarify", path)
+
+        assert pipeline._resolve_vector_tier(ctx) == VectorRetrievalTier.SKIP
 
 
 # ---------------------------------------------------------------------------

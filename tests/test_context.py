@@ -464,6 +464,30 @@ class TestStripInlineCitationMarkers:
         out2 = strip_inline_citation_markers("pressure rose [component_pressure]")
         assert out2 == "pressure rose"
 
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            # A source label before the anchor: the whole marker goes.
+            ("თვიური ანგარიშსწორება. [წყარო: domain_knowledge]", "თვიური ანგარიშსწორება."),
+            ("Monthly settlement (Source: domain_knowledge).", "Monthly settlement."),
+            ("Расчёт [Источник: domain_knowledge, external_source_passages].", "Расчёт."),
+            # Next to a real reference: only the anchor goes.
+            (
+                "წესი. [„კონცეფცია“, მუხლი 2, ქვეპუნქტები დ–ვ; domain_knowledge]",
+                "წესი. [„კონცეფცია“, მუხლი 2, ქვეპუნქტები დ–ვ]",
+            ),
+            ("Rule. [domain_knowledge; Concept, Article 2]", "Rule. [Concept, Article 2]"),
+            ("Rule. [Source: domain_knowledge; Concept, Article 2]", "Rule. [Source: Concept, Article 2]"),
+            # Ordinary words in brackets stay as they are.
+            ("growth (official statistics, 2024)", "growth (official statistics, 2024)"),
+            ("[წყარო: კონცეფცია, მუხლი 17⁴]", "[წყარო: კონცეფცია, მუხლი 17⁴]"),
+        ],
+    )
+    def test_strips_anchor_written_with_other_text(self, text, expected):
+        from context import strip_inline_citation_markers
+
+        assert strip_inline_citation_markers(text) == expected
+
     def test_leaves_single_word_bracket_prose_intact(self):
         from context import strip_inline_citation_markers
 

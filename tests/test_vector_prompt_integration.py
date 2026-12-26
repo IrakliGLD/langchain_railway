@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 import pytest
 import sqlalchemy
@@ -50,6 +51,10 @@ from contracts.vector_knowledge import (  # noqa: E402
 from core.llm import SummaryEnvelope  # noqa: E402
 from models import QueryContext  # noqa: E402
 from skills.loader import load_reference  # noqa: E402
+from utils.request_deadline import (  # noqa: E402
+    RequestDeadline,
+    bind_request_execution_scope,
+)
 
 
 def _vector_bundle():
@@ -133,8 +138,8 @@ def test_vector_prompt_allocation_is_route_aware_and_analyzer_driven():
     )
     data_ctx = QueryContext(query="Show the latest price")
 
-    assert pipeline._select_vector_prompt_max_chars(regulatory_ctx) == 30000
-    assert pipeline._select_vector_prompt_max_chars(knowledge_ctx) == 30000
+    assert pipeline._select_vector_prompt_max_chars(regulatory_ctx) == 45000
+    assert pipeline._select_vector_prompt_max_chars(knowledge_ctx) == 45000
     assert pipeline._select_vector_prompt_max_chars(data_ctx) == 9000
 
 
@@ -142,10 +147,10 @@ def test_vector_prompt_allocation_is_route_aware_and_analyzer_driven():
     ("query_type", "answer_kind", "path", "conceptual", "expected"),
     [
         # Answered from the legal texts: the full space, whatever the type.
-        ("factual_lookup", "scalar", "knowledge", True, 30000),
-        ("comparison", "comparison", "knowledge", False, 30000),
-        ("ambiguous", "knowledge", "knowledge", False, 30000),
-        ("conceptual_definition", "list", "knowledge", True, 30000),
+        ("factual_lookup", "scalar", "knowledge", True, 45000),
+        ("comparison", "comparison", "knowledge", False, 45000),
+        ("ambiguous", "knowledge", "knowledge", False, 45000),
+        ("conceptual_definition", "list", "knowledge", True, 45000),
         # Answered from data: the passages are only background.
         ("factual_lookup", "scalar", "tool", False, 9000),
         ("comparison", "comparison", "tool", False, 9000),
@@ -260,9 +265,12 @@ def test_regulatory_list_summary_renders_one_visible_bullet_per_claim(monkeypatc
     assert out.summary_claims == claims
 
 
-def _summary_request(monkeypatch, *, answer_kind, response_mode, skills=True):
+def _summary_request(
+    monkeypatch, *, answer_kind, response_mode, skills=True, captured=None,
+    vector_knowledge="EXTERNAL_SOURCE_PASSAGES:\n[1] Market rules", answer_mode="standard",
+):
     """Return what the model is asked for: (list rules and schema, whole prompt)."""
-    captured = {}
+    captured = {} if captured is None else captured
 
     class _NoCache:
         def get(self, _key):
@@ -281,8 +289,16 @@ def _summary_request(monkeypatch, *, answer_kind, response_mode, skills=True):
 
     monkeypatch.setattr(llm_core, "llm_cache", _NoCache())
     monkeypatch.setattr(llm_core, "ENABLE_SKILL_PROMPTS_SUMMARIZER", skills)
-    monkeypatch.setattr(llm_core, "get_llm_for_stage", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr(llm_core, "_log_usage_for_message", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        llm_core,
+        "get_llm_for_stage",
+        lambda *_args, **kwargs: captured.update(effort=kwargs["reasoning_effort"]) or object(),
+    )
+    monkeypatch.setattr(
+        llm_core,
+        "_log_usage_for_message",
+        lambda *_args, **kwargs: captured.update(logged=kwargs["configured_reasoning_effort"]),
+    )
     monkeypatch.setattr(llm_core.metrics, "log_llm_call", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(llm_core, "_invoke_with_resilience", _capture)
     payload = _regulatory_payload()
@@ -292,9 +308,10 @@ def _summary_request(monkeypatch, *, answer_kind, response_mode, skills=True):
         data_preview="",
         stats_hint="conceptual",
         lang_instruction="Respond in English.",
-        vector_knowledge="EXTERNAL_SOURCE_PASSAGES:\n[1] Market rules",
+        vector_knowledge=vector_knowledge,
         question_analysis=QuestionAnalysis.model_validate(payload),
         response_mode=response_mode,
+        answer_mode=answer_mode,
     )
     schema = captured["prompt"].partition("Respond with JSON exactly matching this schema:\n")[2]
     return json.loads(schema.splitlines()[0]), captured["prompt"]
@@ -324,6 +341,217 @@ def test_answers_from_data_still_request_claims(monkeypatch, answer_kind):
     )
 
     assert "claims" in schema
+
+
+@pytest.mark.parametrize(
+    ("configured", "legal"),
+    [
+        ("max", "medium"),
+        ("xhigh", "medium"),
+        ("high", "medium"),
+        ("medium", "medium"),
+        ("low", "low"),
+        ("none", "none"),
+        (None, None),
+    ],
+)
+def test_legal_answer_thinks_at_most_medium(monkeypatch, configured, legal):
+    """At high effort two real comparisons took 121 and 141 s of the 115 s limit;
+    at medium 93 and 96 s, about equally complete (2026-12-25).
+    """
+    monkeypatch.setattr(llm_core, "SUMMARIZER_REASONING_EFFORT", configured)
+    captured = {}
+    _summary_request(
+        monkeypatch, answer_kind="comparison", response_mode="knowledge_primary", captured=captured
+    )
+    assert (captured["effort"], captured["logged"]) == (legal, legal)
+
+    _summary_request(
+        monkeypatch, answer_kind="comparison", response_mode="data_primary", captured=captured
+    )
+    assert (captured["effort"], captured["logged"]) == (configured, configured)
+
+
+@pytest.mark.parametrize("skills", [True, False])
+@pytest.mark.parametrize("answer_kind", ["list", "knowledge", "comparison"])
+def test_legal_answer_must_name_its_articles(monkeypatch, answer_kind, skills):
+    """The rules said how to write a reference, never that one is needed: a real
+    comparison of 5,814 characters had none (2026-12-25).
+    """
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind=answer_kind, response_mode="knowledge_primary", skills=skills
+    )
+
+    contract = prompt.partition("LEGAL REFERENCE CONTRACT")[2]
+    assert "must name its document and article in the answer text" in contract
+    assert "never write them in the answer text" in contract
+
+
+def test_reference_examples_cover_every_answer_language(monkeypatch):
+    """The only example was English, "NOT" Georgian, so a real Georgian answer named
+    its laws in English, "Electricity Market Concept Design, Article 17" (2026-12-25).
+    """
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind="comparison", response_mode="knowledge_primary"
+    )
+    rule = next(
+        line for line in prompt.splitlines()
+        if line.startswith("- when referencing a regulation, procedure")
+    )
+
+    assert "Georgian answer: ``ელექტროენერგიის ბაზრის მოდელის კონცეფცია, მუხლი 14" in rule
+    assert "Russian answer: ``Концепция модели рынка электроэнергии, статья 14" in rule
+    assert "English answer: ``Electricity Market Model Concept, Article 14" in rule
+    # Georgian answers translated the English title back into a law that does not exist.
+    assert "official title" in rule and "never translate an English title into Georgian" in rule
+
+
+@pytest.mark.parametrize("response_mode", ["knowledge_primary", "data_primary"])
+def test_terms_that_look_alike_stay_apart(monkeypatch, response_mode):
+    """„დღიური ბაზარი" (intraday) was told as the day-ahead market, twice (2026-12-26)."""
+    _schema, prompt = _summary_request(monkeypatch, answer_kind="comparison", response_mode=response_mode)
+
+    assert "use each legal term exactly as the cited passage names it" in prompt
+    assert "LEGAL_DEFINITIONS" in prompt
+
+
+def test_a_table_names_the_document_above_it(monkeypatch):
+    """A real table repeated the title in 18 places, a tenth of an answer that
+    took 114.0 of the 115 s limit (2026-12-25).
+    """
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind="comparison", response_mode="knowledge_primary"
+    )
+
+    contract = prompt.partition("LEGAL REFERENCE CONTRACT")[2]
+    assert "name the document once in the line above it" in contract
+    assert "a cell then carries only the article" in contract
+
+
+@pytest.mark.parametrize("skills", [True, False])
+def test_no_rule_asks_for_the_title_with_every_article(monkeypatch, skills):
+    """Two older rules did, so a real table still had the title 20 times (2026-12-26)."""
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind="comparison", response_mode="knowledge_primary", skills=skills
+    )
+    rules = prompt.splitlines()
+
+    asked = [line for line in rules if "include the regulation/document title together with" in line]
+    assert len(asked) == (2 if skills else 1)
+    assert all("the first time" in line for line in asked)
+    assert "always include the regulation/document title" not in prompt
+    alone = next(line for line in rules if "do not say \"Article 14\"" in line)
+    assert "unless the text around it already names the document" in alone
+    contract = prompt.partition("LEGAL REFERENCE CONTRACT")[2]
+    assert "Give the full title once; after that use a short name" in contract
+
+
+def _word_limit_in(prompt):
+    found = re.search(r"at most (\d+) words", prompt)
+    return int(found[1]) if found else None
+
+
+def _request_with_time_left(monkeypatch, seconds, **options):
+    options = {"answer_kind": "comparison", "response_mode": "knowledge_primary", **options}
+    deadline = RequestDeadline.from_budget_ms(budget_ms=int(seconds * 1000), source="test")
+    with bind_request_execution_scope(deadline=deadline):
+        return _summary_request(monkeypatch, **options)[1]
+
+
+@pytest.mark.parametrize("seconds", [40, 60, 76, 90, 100])
+def test_a_legal_answer_is_asked_to_fit_the_time_left(monkeypatch, seconds):
+    """A real comparison had 90 s left, wrote 866 words and took 99 s (2026-12-26)."""
+    limit = _word_limit_in(_request_with_time_left(monkeypatch, seconds))
+
+    # The slowest of ten medium runs needed 12.7 s for 100 words, and an answer may
+    # run a fifth over what it was asked for.
+    assert limit * 1.2 * 0.127 < seconds - 3
+    # The time is used: no answer is cut to a fraction of what would fit.
+    assert limit * 0.127 > (seconds - 3) * 0.6
+
+
+def test_a_short_answer_is_asked_for_when_little_time_is_left(monkeypatch):
+    assert _word_limit_in(_request_with_time_left(monkeypatch, 12)) == 50
+
+
+@pytest.mark.parametrize("seconds", [90, 60])
+def test_the_length_rule_says_what_may_not_be_left_out(monkeypatch, seconds):
+    contract = _request_with_time_left(monkeypatch, seconds).partition("ANSWER LENGTH CONTRACT")[2]
+
+    assert "overrides every other length" in contract
+    assert "every item of a list" in contract
+    assert "whom a rule applies to" in contract
+    assert "suspended" in contract
+    assert "say in one sentence what is only summarized" in contract
+
+
+def test_a_brief_answer_gets_no_time_based_length(monkeypatch):
+    prompt = _request_with_time_left(monkeypatch, 90, answer_mode="brief")
+
+    assert "ANSWER LENGTH CONTRACT" not in prompt
+
+
+def test_an_answer_from_data_gets_a_shorter_limit(monkeypatch):
+    """It thinks at high effort and writes claims as well, so it takes longer."""
+    data = _request_with_time_left(monkeypatch, 90, response_mode="data_primary")
+
+    assert _word_limit_in(data) < _word_limit_in(_request_with_time_left(monkeypatch, 90))
+    assert "values that were asked for" in data.partition("ANSWER LENGTH CONTRACT")[2]
+
+
+def test_no_length_is_set_without_a_deadline_or_with_ample_time(monkeypatch):
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind="comparison", response_mode="knowledge_primary"
+    )
+
+    assert "ANSWER LENGTH CONTRACT" not in prompt
+    assert "ANSWER LENGTH CONTRACT" not in _request_with_time_left(monkeypatch, 600)
+
+
+def test_an_answer_shortened_for_time_is_not_reused_when_there_is_more(monkeypatch):
+    keys = []
+
+    def _miss(key, **_kwargs):
+        keys.append(key)
+        return None, None
+
+    monkeypatch.setattr(llm_core, "_cache_get_or_reserve", _miss)
+    for seconds in (50, 90.5, 90):
+        _request_with_time_left(monkeypatch, seconds)
+
+    assert keys[0] != keys[1]
+    assert keys[1] == keys[2]
+
+
+def test_articles_are_not_demanded_when_no_passages_were_found(monkeypatch):
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind="knowledge", response_mode="knowledge_primary", vector_knowledge=""
+    )
+
+    assert "must name its document and article" not in prompt
+    assert "never write them in the answer text" in prompt
+
+
+def test_answers_from_data_keep_their_instructions(monkeypatch):
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind="comparison", response_mode="data_primary"
+    )
+
+    assert "LEGAL REFERENCE CONTRACT" not in prompt
+
+
+@pytest.mark.parametrize(
+    ("answer", "count"),
+    [
+        ("კონცეფცია, მუხლი 17⁴, პუნქტი 1; მუხლები 2–3", 2),
+        ("Market Concept, Article 14, and Articles 2-3", 2),
+        ("Концепция, статья 5; статьи 6 и 7", 2),
+        ("An article about the market in 2024.", 0),
+        ("", 0),
+    ],
+)
+def test_article_references_are_counted(answer, count):
+    assert summarizer._article_reference_count(answer) == count
 
 
 @pytest.mark.parametrize("skills", [True, False])
@@ -385,6 +613,7 @@ def test_legal_list_items_are_taken_from_the_answer(monkeypatch):
 
 def test_conceptual_summary_compacts_peer_domain_against_active_vector(monkeypatch):
     captured = {}
+    monkeypatch.setattr(summarizer, "DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR", 12000)
     duplicate = (
         "Official settlement rules require registered participants to submit schedules "
         "before the gate closes for the relevant trading interval."

@@ -618,6 +618,11 @@ PROMPT_BUDGET_MAX_CHARS = max(1500, int(os.getenv("PROMPT_BUDGET_MAX_CHARS", "45
 # intelligently.
 PREVIEW_MAX_ROWS = _read_bounded_int_env("PREVIEW_MAX_ROWS", 1200, 20, 20_000)
 PREVIEW_MAX_CHARS = _read_bounded_int_env("PREVIEW_MAX_CHARS", 30_000, 2_000, 120_000)
+# The background notes of an answer, most relevant sections first. When not
+# everything fits the prompt, notes and table give way before law and statistics.
+DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR = _read_bounded_int_env(
+    "DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR", 40_000, 1_000, 200_000
+)
 # Per-stage prompt budgets (Phase 2.b, 2026-05-13).  Both default to the
 # legacy single-knob PROMPT_BUDGET_MAX_CHARS so existing deployments keep
 # their current behaviour; operators raise SUMMARIZER_PROMPT_BUDGET_MAX_CHARS
@@ -731,7 +736,7 @@ VECTOR_KNOWLEDGE_MAX_CHARS_KNOWLEDGE = max(
     500, int(os.getenv("VECTOR_KNOWLEDGE_MAX_CHARS_KNOWLEDGE", "24000"))
 )
 VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY = max(
-    500, int(os.getenv("VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY", "30000"))
+    500, int(os.getenv("VECTOR_KNOWLEDGE_MAX_CHARS_REGULATORY", "45000"))
 )
 VECTOR_KNOWLEDGE_EMBEDDING_PROVIDER = os.getenv("VECTOR_KNOWLEDGE_EMBEDDING_PROVIDER", "openai").strip().lower() or "openai"
 VECTOR_KNOWLEDGE_EMBEDDING_API_MODE = (

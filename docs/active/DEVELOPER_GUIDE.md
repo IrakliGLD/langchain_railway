@@ -118,9 +118,9 @@ See [`query_pipeline_architecture.md`](query_pipeline_architecture.md) §3.2 / �
 | Cap | Value | Configurable | Notes |
 |---|---|---|---|
 | Data preview rows | `PREVIEW_MAX_ROWS` (1200) | yes | Head slice with **no tail preservation**. Was a hardcoded 200. |
-| Data preview chars | `PREVIEW_MAX_CHARS` (30,000) | yes | Drops middle rows, keeps first and last. |
+| Data preview chars | `PREVIEW_MAX_CHARS` (30,000) | yes | Drops whole periods evenly. The answer prompt uses the same limit; until 2026-12-26 it cut the table a second time, to 12,000. |
 | Vector knowledge pack | `VECTOR_KNOWLEDGE_MAX_CHARS*` | yes | Per tier; `packed_truncated` in the trace shows when it bites. |
-| Knowledge compaction | 12,000 / 24,000 | **no** — hardcoded in `agent/summarizer.py` | Conceptual path only. |
+| Background notes | `DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR` (40,000; production 50,000) | yes | Most relevant sections first, with the headings above them. From 2026-08-13 to 2026-12-26 the code ignored the setting and used 12,000. |
 
 The preview row cap is the one that mattered. It slices `rows[:max_rows]` *before* the character budget, so an arbitrary row count governed instead of the character budget — and the character cap's progressive truncation, which exists so the model sees **both ends** of the date range, never engaged (previews reached ~8,000 of an 18,000 cap). On a 1,056-row retail frame the model received the first 200 rows and no tail: for a series running 2021-01 → 2026-06 it could see nothing past **2022-01**, which is why growth figures came back ungrounded. Raising the row cap lets the character budget bind and truncate intelligently: 200 rows → 792, last visible date 2022-01 → 2026-06, preview 7,016 → 27,592 chars, total prompt ~59,500 of 90,000.
 
@@ -138,6 +138,26 @@ fail startup validation. Changing either value also changes the corresponding
 response-cache identity, so a newly configured effort cannot serve a response
 created under an earlier level. The effective setting is recorded in
 `llm_response_telemetry` without logging prompt or response content.
+
+An answer written from the legal texts (`knowledge_primary`) uses at most
+`medium`, whatever `SUMMARIZER_REASONING_EFFORT` says; a lower or unset value
+stays. At `high` the full set of passages took two real comparisons over the
+115 s request limit.
+
+The time left limits the length of a written answer, not its evidence. Reading
+1,000 tokens takes about 0.25 s and writing them about 30 s: two live answers took
+75 s each with 25,689 and 7,966 tokens read. `_answer_word_limit` turns the time
+into words: with 90 s left about 500 for an answer from the law and 350 for one from
+data, which thinks longer and writes claims. Brief mode and requests with ample time
+have no limit. Log line: `Answer length: word_limit=… words=…`.
+
+When the material exceeds `SUMMARIZER_PROMPT_BUDGET_MAX_CHARS`, the background notes
+and then the data table give way first (`_fit_notes_and_table`): the notes lose the
+sections that have least to do with the question, the table whole periods, each down
+to 12,000 characters at most. If that is not enough, every evidence source first keeps half of its text (`_SOURCE_FLOOR_SHARE`); only then does the priority
+order cut deeper. The model is told which sources were shortened (`SHORTENED
+SOURCES`). Until 2026-12-26 evidence was cut to 900 characters per second left,
+which emptied whole sources without telling the model.
 
 ## Dedicated Report Model
 

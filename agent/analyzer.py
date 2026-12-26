@@ -23,7 +23,7 @@ from analysis.seasonal_stats import (
     detect_monthly_timeseries,
     format_seasonal_stats,
 )
-from analysis.shares import build_balancing_correlation_df, compute_regulated_plant_sales
+from analysis.shares import UNPRICED_SOURCES, build_balancing_correlation_df, compute_regulated_plant_sales
 from analysis.stats import quick_stats, rows_to_preview
 from analysis.system_quantities import (
     normalize_period_series,
@@ -274,6 +274,14 @@ def _residual_pressure_from_contribution(contribution_delta: float | None) -> st
     return "higher_residual_contribution" if contribution_delta > 0 else "lower_residual_contribution"
 
 
+def _residual_includes(row: pd.DataFrame) -> str | None:
+    """Return the sources that the residual of this month holds, if the table says."""
+    if row.empty or "residual_includes" not in row.columns:
+        return None
+    value = row["residual_includes"].iloc[0]
+    return str(value) if pd.notna(value) else None
+
+
 def _build_component_pressure_summary(
     cur_row: pd.DataFrame,
     prev_row: pd.DataFrame,
@@ -307,13 +315,30 @@ def _build_component_pressure_summary(
         if not (material_share or material_contribution):
             continue
 
+        # The residual also holds any source without a price in that month. Two
+        # months that hold different sources cannot be subtracted.
+        label, mechanism_note, comparable = spec["label"], spec["mechanism_note"], True
+        includes_prev = None
+        if spec["component"] == "residual_ppa_import":
+            includes_cur = _residual_includes(cur_row)
+            includes_prev = _residual_includes(prev_row) if not prev_row.empty else None
+            if includes_cur:
+                label = f"residual {includes_cur} layer"
+                mechanism_note = mechanism_note.replace(spec["label"], label)
+                if label != spec["label"]:
+                    mechanism_note += f" The share is that of {UNPRICED_SOURCES} only."
+            if includes_cur and includes_prev and includes_prev != includes_cur:
+                comparable = False
+                mechanism_note += " The two months hold different sources, so their residuals are not comparable."
+
         record: dict[str, Any] = {
             "component": spec["component"],
-            "label": spec["label"],
+            "label": label,
+            "includes_prev": includes_prev if not comparable else None,
             "share_prev": _round_or_none(share_prev, 4),
             "share_cur": _round_or_none(share_cur, 4),
             "share_delta_pp": _round_or_none((share_delta * 100.0) if share_delta is not None else None, 2),
-            "mechanism_note": spec["mechanism_note"],
+            "mechanism_note": mechanism_note,
         }
 
         for currency, balancing_prev, balancing_cur in (
@@ -351,7 +376,7 @@ def _build_component_pressure_summary(
             record[f"contribution_cur_{currency}"] = _round_or_none(contrib_cur, 2)
             contribution_delta = (
                 (contrib_cur - contrib_prev)
-                if contrib_cur is not None and contrib_prev is not None
+                if comparable and contrib_cur is not None and contrib_prev is not None
                 else None
             )
             record[f"contribution_delta_{currency}"] = _round_or_none(contribution_delta, 2)

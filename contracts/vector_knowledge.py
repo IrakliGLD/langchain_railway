@@ -154,8 +154,8 @@ class ChunkReferenceKind(str, Enum):
     kind in Georgian regulations (``მუხლი``); ``chapter`` covers
     Roman-numeral chapter refs (``თავი IV``); ``self_article`` marks
     references to the citing article itself (``ამ მუხლის``,
-    ``წინამდებარე მუხლის``) so the resolver can skip them instead of
-    looping back to the source chunk.
+    ``წინამდებარე მუხლის``). It does not say which paragraph is meant; the
+    resolver reads that from the text of the chunk.
     """
 
     article = "article"
@@ -353,6 +353,13 @@ class VectorKnowledgeBundle(BaseModel):
     # The rest of each paragraph that a chunk in ``chunks`` has only a part of.
     # Follows ``VECTOR_ADJACENCY_MODE`` too.
     paragraph_chunks: List[VectorChunkRecord] = Field(default_factory=list)
+    # The rest of each short article that was found or cited.
+    # Follows ``VECTOR_ADJACENCY_MODE`` too.
+    article_chunks: List[VectorChunkRecord] = Field(default_factory=list)
+    # The articles in which the laws define their terms. The packer takes from
+    # them only the terms that the passages use. Follows
+    # ``VECTOR_REFERENCE_EXPANSION_MODE``: a term refers to its definition.
+    definition_chunks: List[VectorChunkRecord] = Field(default_factory=list)
     # Phase B.3 of the cross-reference plan: chunks resolved by following
     # each top-K chunk's ``outgoing_refs``.  Populated when
     # ``VECTOR_REFERENCE_EXPANSION_MODE != "off"``.  Pack consumers ignore

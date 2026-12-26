@@ -11,7 +11,7 @@ In the future target model (planned ~July 2027), balancing price will no longer 
 However, this document applies ONLY to the current model.
 
 **Exchange Transition Note:**
-From July 1, 2024 to July 1, 2027, GENEX day-ahead/intraday trading exists but does not replace monthly balancing. Exchange and direct-contract quantities reduce residual monthly balancing exposure; the balancing price and quantity are still calculated monthly. See `exchange_transition.md`.
+From July 1, 2024 to July 1, 2027, GENEX exchange trading exists (day-ahead throughout; intraday is suspended from October 1, 2026 to July 1, 2027) but does not replace monthly balancing. Exchange and direct-contract quantities reduce residual monthly balancing exposure; the balancing price and quantity are still calculated monthly. See `exchange_transition.md`.
 
 ---
 
@@ -744,7 +744,8 @@ Calculates monthly entity contributions.
 - `price_[entity]`
 - `contribution_[entity]`
 - `total_known_contributions`
-- `residual_contribution_ppa_import`
+- `residual_contribution_ppa_import`: what is left of the price after the known contributions
+- `residual_includes`: the sources in that rest for each month: PPA/CfD/import, and any source that sold in the month without a price in the data, marked `(no price)`
 
 ---
 
@@ -754,7 +755,7 @@ Calculates monthly entity contributions.
 - `regulated_new_tpp` → Gardabani tariff from `mv_balancing_trade_with_tariff`  
 - `regulated_old_tpp` → quantity-weighted tariff from `mv_balancing_trade_with_tariff` (all non-Gardabani TPPs with regulated tariffs)
 
-Tariffs are weighted by each entity's actual balancing quantity. NULL when a regulated group had no balancing sales in a month.  
+Tariffs are weighted by each entity's actual balancing quantity. NULL when a regulated group had no balancing sales in a month, or when the data has no tariff for it yet. In the second case its contribution is not known and stays in the residual.
 
 ---
 
