@@ -618,6 +618,44 @@ _KA_OWN_PARAGRAPHS_RE = re.compile(
 )
 
 
+# The line that starts a paragraph: ``**პუნქტი 7.** ...``.
+PARAGRAPH_START_RE = re.compile(rf"^[^\w\n]*პუნქტი\s+({PARAGRAPH_NUMBER})", re.MULTILINE)
+
+# The letter of an item in a list: ``ა``, ``ბ.დ`` or, for an inserted one, ``ვ1``.
+ITEM_LETTER = rf"[ა-ჰ](?:\.[ა-ჰ])*(?:\d+|{_SUPERSCRIPT})?"
+_QUOTED_LETTER = rf"[„“”\"]?{ITEM_LETTER}[„“”\"]?"
+_ITEM_SEPARATOR = r"\s*,\s*|\s+(?:და|ან)\s+"
+# ``ამ მუხლის მე-4 პუნქტის „ა“, „ბ“ და „გ“ ქვეპუნქტებით``. No ranges: the letters
+# between the two would be missing.
+_KA_OWN_ITEMS_RE = re.compile(
+    rf"{_SELF_ARTICLE_RE.pattern}\s+(?P<paragraph>{_KA_OWN_PARAGRAPH})\s+(?:პუნქტ|ნაწილ){_KA_NOUN_SUFFIX}"
+    rf"\s+(?P<items>{_QUOTED_LETTER}(?:(?:{_ITEM_SEPARATOR}){_QUOTED_LETTER})*)\s+ქვეპუნქტ"
+)
+
+
+def canonical_item_letter(text: str) -> str:
+    """Return ``ვ1`` for any way to write that letter: ``„ვ^1“``, ``ვ¹``."""
+    return unicodedata.normalize("NFKC", text.strip("„“”\"")).replace("^", "")
+
+
+def _canonical_own_paragraph(number: str) -> str:
+    return "1" if number == _KA_FIRST else _canonical_paragraph_ka(number)
+
+
+def own_article_items(text: str) -> list[tuple[str, list[str]]]:
+    """Return the items that ``text`` cites by letter, under their paragraph.
+
+    ``[("4", ["ა", "ბ"])]`` for ``ამ მუხლის მე-4 პუნქტის „ა“ და „ბ“ ქვეპუნქტებით``.
+    """
+    return [
+        (
+            _canonical_own_paragraph(match.group("paragraph")),
+            [canonical_item_letter(letter) for letter in re.split(_ITEM_SEPARATOR, match.group("items"))],
+        )
+        for match in _KA_OWN_ITEMS_RE.finditer(text)
+    ]
+
+
 def own_article_paragraphs(text: str) -> list[str]:
     """Return the paragraphs that ``text`` cites of its own article: 6 and 7 for
     ``ამ მუხლის მე-6 და მე-7 პუნქტებში``.
@@ -626,14 +664,11 @@ def own_article_paragraphs(text: str) -> list[str]:
     index does not have to be built again for them.
     """
 
-    def canonical(number: str) -> str:
-        return "1" if number == _KA_FIRST else _canonical_paragraph_ka(number)
-
     return list(
         dict.fromkeys(
             paragraph
             for match in _KA_OWN_PARAGRAPHS_RE.finditer(text)
-            for paragraph in _listed_numbers(match.group("paragraphs"), _KA_OWN_PARAGRAPH, canonical)
+            for paragraph in _listed_numbers(match.group("paragraphs"), _KA_OWN_PARAGRAPH, _canonical_own_paragraph)
         )
     )
 
@@ -672,12 +707,17 @@ def cited_document(text: str, start: int) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 __all__ = [
+    "ITEM_LETTER",
     "LIBRARY_DOCUMENTS",
     "PARAGRAPH_NUMBER",
+    "PARAGRAPH_START_RE",
     "REJECTION_WINDOW",
     "SectionHeadingInfo",
+    "canonical_item_letter",
     "canonical_paragraph_number",
     "cited_document",
+    "own_article_items",
+    "own_article_paragraphs",
     "parse_outgoing_references",
     "parse_section_heading",
     "reference_spans",

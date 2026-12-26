@@ -2795,6 +2795,7 @@ def _run_vector_knowledge_stage(
             packed_chunk_count=(len(packed_vector_knowledge.headers) if packed_vector_knowledge is not None else 0),
             packed_sections=(packed_vector_knowledge.headers[:3] if packed_vector_knowledge is not None else []),
             defined_terms=(list(packed_vector_knowledge.defined_terms) if packed_vector_knowledge is not None else []),
+            list_cases=(list(packed_vector_knowledge.list_cases) if packed_vector_knowledge is not None else []),
             packed_truncated=(packed_vector_knowledge.truncated if packed_vector_knowledge is not None else False),
             packed_prompt_chars=(
                 len(packed_vector_knowledge.prompt)

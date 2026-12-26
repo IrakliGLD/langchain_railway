@@ -158,6 +158,7 @@ from contracts.report_research import (
 )
 from contracts.report_sections import ReportSectionDraft
 from core.provider_invocation import ProviderInvocationRuntime
+from knowledge.legal_list_cases import LIST_CASES_HEADING
 from knowledge.sql_example_selector import get_relevant_examples
 from skills.loader import (
     _extract_section,
@@ -6404,6 +6405,13 @@ _LIST_IN_ANSWER_CONTRACT = (
     "- Write the list in the answer: one visible bullet or numbered line for each grounded source item.\n"
     "- Never merge two enumerated source items into one line."
 )
+# A law can ask some groups for a part of a list only. Real answers left that out,
+# or told it for two groups of three (2026-12-26).
+_LIST_CASES_RULE = (
+    "\n- The list can be different for some groups. After the list, add one line for each point in LIST_CASES that "
+    "is about this list: name every group it covers, the items that apply to it as that point says, and the point. "
+    "Leave out none of these points: a reader in that group would take the whole list for theirs."
+)
 
 _LEGAL_ARTICLES_REQUIRED = (
     "- Every rule taken from EXTERNAL_SOURCE_PASSAGES must name its document and article in the answer text, "
@@ -6535,7 +6543,7 @@ def _answer_length_contract(words: int) -> str:
         f"- Write at most {words} words in the answer, tables and references included. A longer answer is cut off "
         "by a time limit and the reader gets nothing. This overrides every other length given above.\n"
         "- It is a limit, not a target: a short question keeps its short answer.\n"
-        "- Never leave out: the direct answer, every item of a list that was asked for, whom a rule applies to, "
+        "- Never leave out: the direct answer, every item of a list that was asked for and each group for which that list is different, whom a rule applies to, "
         "its conditions and exceptions, the dates from which it starts, ends or is suspended, and the values that were "
         "asked for with their units and periods.\n"
         "- Save words elsewhere: say each thing once, keep table cells to short phrases, and drop background "
@@ -6639,6 +6647,7 @@ def llm_summarize_structured(
         question_analysis is not None
         and question_analysis.answer_kind == AnswerKind.LIST
     )
+    _list_contract = _LIST_IN_ANSWER_CONTRACT + (_LIST_CASES_RULE if LIST_CASES_HEADING in vector_knowledge else "")
     normalized_answer_mode = (
         answer_mode if answer_mode in {"brief", "standard", "report"} else "standard"
     )
@@ -6650,7 +6659,7 @@ def llm_summarize_structured(
     )
     skill_hash = get_skills_content_hash() if ENABLE_SKILL_PROMPTS_SUMMARIZER else "off"
     cache_input = (
-        f"summary_structured_v13|pm={PIPELINE_MODE}|{asked_question}|{question_interpretation}|"
+        f"summary_structured_v14|pm={PIPELINE_MODE}|{asked_question}|{question_interpretation}|"
         f"{effective_data_preview}|{stats_hint}|"
         f"{lang_instruction}|{history_str}|strict={strict_grounding}|{domain_knowledge}|{vector_knowledge}|"
         f"skills={ENABLE_SKILL_PROMPTS_SUMMARIZER}|qa={qa_type}|eak={effective_answer_kind_key}|"
@@ -6916,7 +6925,7 @@ def llm_summarize_structured(
             )
 
         if _is_list_answer and _answer_only:
-            guidance_parts.append(_LIST_IN_ANSWER_CONTRACT)
+            guidance_parts.append(_list_contract)
         elif _is_list_answer:
             guidance_parts.append(
                 "ATOMIC LIST CONTRACT:\n"
@@ -7026,7 +7035,7 @@ def llm_summarize_structured(
                 "- Use only comparison values grounded in UNTRUSTED_STATISTICS or UNTRUSTED_DATA_PREVIEW.\n"
             )
         if _is_list_answer and _answer_only:
-            skill_guidance += f"{_LIST_IN_ANSWER_CONTRACT}\n"
+            skill_guidance += f"{_list_contract}\n"
         elif _is_list_answer:
             skill_guidance += (
                 "ATOMIC LIST CONTRACT:\n"
