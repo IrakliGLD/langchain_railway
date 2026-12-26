@@ -63,7 +63,7 @@ When discussing prices: ALWAYS separate summer (April-July) and winter (August-M
 
 ## Mandatory citation rules
 
-- If stats_hint contains correlation coefficients → MUST cite them explicitly
+- CORRELATIONS: cite at most three, only for factors that help to answer the question. Write each as a "correlation over <period>" with its value and its meaning in words: it shows what usually moves together, not why one month changed. For a single month use the values of the same season when they are given, because the whole period mixes the seasons. If the factor moved against its usual direction in that month, say so. This replaces every "cite correlation if available".
 - If data preview shows share_* columns → cite ACTUAL VALUES (e.g., "22% to 35%"), not generic statements
 - For price analysis → start with composition (share changes) using SPECIFIC NUMBERS from data
 - Use bold headers (**text**) and numbered points (1., 2.) for structured analysis

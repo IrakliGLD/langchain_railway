@@ -7,6 +7,7 @@ Handles share resolution, correlation analysis, forecast mode (CAGR),
 import json
 import logging
 import re
+from collections import Counter
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -479,7 +480,40 @@ def _normalize_correlation_request(
     return normalized_metric, normalized_target
 
 
-def _build_correlation_matrix_from_frame(df: pd.DataFrame) -> dict[str, dict[str, float]]:
+_PRICE_TARGETS = frozenset({"p_bal_gel", "p_bal_usd"})
+_PRICE_PART_PREFIXES = (
+    "p_bal_",
+    "balancing_price_",
+    "contribution_",
+    "total_known_contributions_",
+    "residual_contribution_",
+    "known_price_coverage_",
+)
+# Two summers. From fewer months a correlation is mostly chance.
+_SEASON_MIN_OBSERVATIONS = 8
+
+
+_SEASONS = ("summer", "winter")
+
+
+def _is_season_of(name: str, results: dict[str, Any]) -> bool:
+    """Whether ``name`` is the summer or winter of another target in ``results``."""
+    target, _, season = name.rpartition("_")
+    return season in _SEASONS and target in results
+
+
+def _is_part_of_target(factor: str, target: str) -> bool:
+    """Whether ``factor`` is the balancing price again, or a share of its sum.
+
+    The residual is the price minus the known contributions, so it moves with the
+    price by construction. A live answer presented that as a finding (2026-12-26).
+    """
+    return target in _PRICE_TARGETS and str(factor).startswith(_PRICE_PART_PREFIXES)
+
+
+def _build_correlation_matrix_from_frame(
+    df: pd.DataFrame, *, min_observations: int = 1
+) -> dict[str, dict[str, float]]:
     """Compute pairwise correlations from the current analysis frame."""
     if df is None or df.empty:
         return {}
@@ -510,11 +544,13 @@ def _build_correlation_matrix_from_frame(df: pd.DataFrame) -> dict[str, dict[str
         return {}
 
     corr_results: dict[str, dict[str, float]] = {}
-    corr_matrix = numeric_df.corr(numeric_only=True)
+    corr_matrix = numeric_df.corr(min_periods=min_observations, numeric_only=True)
     for target in targets:
         if target not in corr_matrix.columns:
             continue
-        series = corr_matrix[target].drop(labels=[target], errors="ignore").dropna()
+        series = corr_matrix[target].drop(
+            labels=[c for c in corr_matrix.columns if c == target or _is_part_of_target(c, target)]
+        ).dropna()
         if not series.empty:
             corr_results[target] = series.sort_values(ascending=False).round(3).to_dict()
     return corr_results
@@ -591,6 +627,91 @@ def _build_correlation_metadata(
         if target_meta:
             metadata[target] = target_meta
     return metadata
+
+
+def _correlations_with_seasons(
+    df: pd.DataFrame,
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, dict[str, Any]]]]:
+    """Correlations over the whole period, and over its summers and winters.
+
+    Prices and the generation mix both follow the season, so the whole period
+    shows a relation between them where a single season may have none.
+    """
+    results = _build_correlation_matrix_from_frame(df)
+    metadata = _build_correlation_metadata(df, results)
+    time_col = _find_time_series_column(df) if results else None
+    if not time_col:
+        return results, metadata
+    summer = pd.to_datetime(normalize_period_series(df[time_col]), errors="coerce").dt.month.isin(SUMMER_MONTHS)
+    if summer.all() or not summer.any():
+        return results, metadata
+    for season, rows in zip(_SEASONS, (summer, ~summer)):
+        part = df[rows]
+        found = _build_correlation_matrix_from_frame(part, min_observations=_SEASON_MIN_OBSERVATIONS)
+        facts = _build_correlation_metadata(part, found)
+        results.update({f"{target}_{season}": factors for target, factors in found.items()})
+        metadata.update({f"{target}_{season}": known for target, known in facts.items()})
+    return results, metadata
+
+
+def _correlation_facts(facts: dict[str, Any]) -> str:
+    """The observations, period and uncertainty behind one correlation."""
+    parts = []
+    if facts.get("sample_size") is not None:
+        parts.append(f"n={facts['sample_size']}")
+    start, end = facts.get("period_start"), facts.get("period_end")
+    if start and end:
+        if start.endswith("-01") and end.endswith("-01"):
+            start, end = start[:-3], end[:-3]
+        parts.append(f"{start} to {end}")
+    if facts.get("uncertainty"):
+        parts.append(str(facts["uncertainty"]))
+    return "; ".join(parts)
+
+
+def _format_correlation_table(
+    results: dict[str, dict[str, float]],
+    metadata: dict[str, dict[str, dict[str, Any]]],
+) -> str:
+    """Write one line per factor, and what most factors share only once.
+
+    As JSON, the field names and dates repeated for every factor took three
+    quarters of the space, and the table was left out of a live answer (2026-12-26).
+    """
+    lines = [
+        "Each value: correlation [95% confidence interval]; n = observations; "
+        "first to last period; uncertainty; - = too few observations; "
+        f"summer = months {min(SUMMER_MONTHS)} to {max(SUMMER_MONTHS)}"
+    ]
+    for target in (name for name in results if not _is_season_of(name, results)):
+        columns = [("whole period", target)] + [
+            (season, f"{target}_{season}") for season in _SEASONS if f"{target}_{season}" in results
+        ]
+        cells: dict[str, list[str]] = {factor: [] for _, name in columns for factor in results[name]}
+        headings = []
+        for label, name in columns:
+            known = metadata.get(name, {})
+            facts = {factor: _correlation_facts(known.get(factor, {})) for factor in results[name]}
+            counted = Counter(filter(None, facts.values()))
+            shared, times = counted.most_common(1)[0] if counted else ("", 0)
+            if times < 2:
+                shared = ""
+            headings.append(f"{label} ({shared})" if shared else label)
+            for factor, row in cells.items():
+                correlation = results[name].get(factor)
+                if correlation is None:
+                    row.append("-")
+                    continue
+                cell = str(correlation)
+                interval = known.get(factor, {}).get("confidence_interval_95")
+                if interval:
+                    cell += f" [{interval[0]}, {interval[1]}]"
+                if facts[factor] != shared:
+                    cell += f" ({facts[factor] or 'n unknown'})"
+                row.append(cell)
+        lines.append(f"Correlation with {target}: {' | '.join(headings)}")
+        lines.extend(f"{factor}: {' | '.join(row)}" for factor, row in cells.items())
+    return "\n".join(lines)
 
 
 def _scenario_fallback_requests(
@@ -2827,12 +2948,9 @@ def enrich(ctx: QueryContext) -> QueryContext:
     if needs_correlation_analysis:
         log.info("🔍 Building correlation analysis from aligned evidence")
         try:
-            current_frame_results = _build_correlation_matrix_from_frame(ctx.df)
-            if current_frame_results:
-                ctx.correlation_results.update(current_frame_results)
-                ctx.correlation_metadata.update(
-                    _build_correlation_metadata(ctx.df, current_frame_results)
-                )
+            found, facts = _correlations_with_seasons(ctx.df)
+            ctx.correlation_results.update(found)
+            ctx.correlation_metadata.update(facts)
 
             if not ctx.correlation_results:
                 with database_connection(ENGINE, operation="share_correlation", read_only=True) as conn:
@@ -2849,44 +2967,13 @@ def enrich(ctx: QueryContext) -> QueryContext:
                 ]
                 corr_df = corr_df[[c for c in corr_df.columns if c in (["date"] + allowed_targets + allowed_drivers)]].copy()
 
-                numeric_df = corr_df.drop(columns=["date"], errors="ignore").apply(pd.to_numeric, errors="coerce")
-                for target in allowed_targets:
-                    if target not in numeric_df.columns:
-                        continue
-                    series = numeric_df.corr(numeric_only=True)[target].drop(labels=[target], errors="ignore")
-                    if series.notna().any():
-                        ctx.correlation_results[target] = series.sort_values(ascending=False).round(3).to_dict()
-
-                if "date" in corr_df.columns:
-                    corr_df["date"] = pd.to_datetime(corr_df["date"], errors="coerce")
-                    corr_df["month"] = corr_df["date"].dt.month
-                    summer_df = corr_df[corr_df["month"].isin(SUMMER_MONTHS)].drop(columns=["date", "month"], errors="ignore")
-                    winter_df = corr_df[~corr_df["month"].isin(SUMMER_MONTHS)].drop(columns=["date", "month"], errors="ignore")
-
-                    for label, seasonal_df in {"summer": summer_df, "winter": winter_df}.items():
-                        seasonal_numeric = seasonal_df.apply(pd.to_numeric, errors="coerce")
-                        for target in allowed_targets:
-                            if target in seasonal_numeric.columns and len(seasonal_numeric) > 2:
-                                seasonal_corr = seasonal_numeric.corr(numeric_only=True)[target].drop(labels=[target], errors="ignore")
-                                if seasonal_corr.notna().any():
-                                    ctx.correlation_results[f"{target}_{label}"] = seasonal_corr.sort_values(ascending=False).round(3).to_dict()
-
-                fallback_results = {
-                    target: values
-                    for target, values in ctx.correlation_results.items()
-                    if target in corr_df.columns
-                }
-                ctx.correlation_metadata.update(
-                    _build_correlation_metadata(corr_df, fallback_results)
-                )
+                found, facts = _correlations_with_seasons(corr_df)
+                ctx.correlation_results.update(found)
+                ctx.correlation_metadata.update(facts)
 
             if ctx.correlation_results:
-                ctx.stats_hint += "\n\n--- CORRELATION MATRIX ---\n" + json.dumps(
-                    {
-                        "values": ctx.correlation_results,
-                        "scope_and_uncertainty": ctx.correlation_metadata,
-                    },
-                    indent=2,
+                ctx.stats_hint += "\n\n--- CORRELATION MATRIX ---\n" + _format_correlation_table(
+                    ctx.correlation_results, ctx.correlation_metadata
                 )
                 log.info(f"✅ Consolidated correlations computed: {list(ctx.correlation_results.keys())}")
                 # Surface each target's current/previous LEVEL (not just the

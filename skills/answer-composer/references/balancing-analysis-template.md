@@ -12,7 +12,7 @@ For entity definitions, pricing mechanisms, cost tiers, and xrate mechanism, see
 
 ## Correlation citation
 
-If `stats_hint` contains correlation coefficients, you must cite them.
+If `stats_hint` contains correlation coefficients, cite those that the CORRELATIONS rule allows.
 
 - Cite the coefficient together with the driver it refers to.
 - Do not use speculative wording when a correlation coefficient is available.
@@ -25,7 +25,7 @@ The **all-time** correlation between `share_renewable_ppa` (or `share_cfd_scheme
 **MANDATORY rules for any renewable PPA / CfD share analysis:**
 
 1. **Use the seasonal correlations, not the all-time value.**
-   Stats_hint contains `p_bal_gel_summer`, `p_bal_gel_winter`, `p_bal_usd_summer`, `p_bal_usd_winter`. Cite these instead of the all-time coefficient for `share_renewable_ppa` and `share_cfd_scheme`.
+   With enough months of data, the correlation table has a summer and a winter value next to the one for the whole period. Cite these instead of the all-time coefficient for `share_renewable_ppa` and `share_cfd_scheme`.
 
 2. **Apply the correct directional interpretation (this overrides simple correlation arithmetic):**
    - **Summer (months 4–7):** renewable PPA / CfD fixed price (~55–57 USD/MWh) is ABOVE cheap hydro-dominant summer prices → a higher share pushes balancing price **UP**.

@@ -623,6 +623,12 @@ PREVIEW_MAX_CHARS = _read_bounded_int_env("PREVIEW_MAX_CHARS", 30_000, 2_000, 12
 DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR = _read_bounded_int_env(
     "DOMAIN_KNOWLEDGE_MAX_CHARS_WITH_VECTOR", 40_000, 1_000, 200_000
 )
+# The calculated statistics of an answer. Whole blocks are left out, least useful
+# first, when they do not fit. It was a fixed 36,000 until 2026-12-26, when a live
+# price question lost its correlation table to it.
+SUMMARIZER_STATISTICS_MAX_CHARS = _read_bounded_int_env(
+    "SUMMARIZER_STATISTICS_MAX_CHARS", 45_000, 2_000, 200_000
+)
 # Per-stage prompt budgets (Phase 2.b, 2026-05-13).  Both default to the
 # legacy single-knob PROMPT_BUDGET_MAX_CHARS so existing deployments keep
 # their current behaviour; operators raise SUMMARIZER_PROMPT_BUDGET_MAX_CHARS
