@@ -40,7 +40,7 @@ PyJWT==2.15.1
 # tenacity has no direct importer (F10-SEC-01 B2.A.2); the exact pin is a
 # transitive version hold for google-genai (<9.2.0). 9.1.4 is what the
 # characterized local suite runs.
-tenacity==9.1.4
+tenacity==9.2.1
 python-dotenv==1.2.2  # 1.2.2 closes CVE-2026-28684 (F10-SEC-01 B2.A.3)
 
 # AI/ML services
@@ -50,10 +50,10 @@ python-dotenv==1.2.2  # 1.2.2 closes CVE-2026-28684 (F10-SEC-01 B2.A.3)
 # advisories with no fixed release. What it sent is recorded in
 # tests/fixtures/provider_wire.json, and tests/test_provider_clients.py holds
 # the direct calls to that recording.
-openai==2.54.0
-google-genai==1.65.0
+openai==3.74.1
+google-genai==3.12.0
 # Splits legal texts that are longer than OpenAI's embedding limit.
-tiktoken==0.11.0
+tiktoken==0.14.0
 
 # SQL parsing
 sqlglot==25.25.0
