@@ -1,5 +1,5 @@
 # Core database and API dependencies
-sqlalchemy==2.0.44
+sqlalchemy==2.1.10
 # psycopg v3 is the only Postgres driver: core/db.py coerces every URL to
 # postgresql+psycopg://. [binary] bundles libpq into the wheel so no system
 # libpq/libpq-dev is needed in the container. (psycopg2-binary removed
