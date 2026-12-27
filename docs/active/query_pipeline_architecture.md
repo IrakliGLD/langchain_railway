@@ -237,6 +237,11 @@ After the passages come the laws' own definitions of the terms that the passages
 (`LEGAL_DEFINITIONS`, up to `DEFINITIONS_MAX_CHARS`, besides the space for passages).
 Names that look alike come first.
 
+Before them comes `LIST_CASES` (up to `LIST_CASES_MAX_CHARS`, also besides the passages):
+the points that apply some items of a list in their article, with the text of each item
+that they cite by letter. A list answer from the law gives each of these points its own
+line after the list, so that a group with a shorter list does not take the whole one for its own.
+
 The balancing price table says in `residual_includes` which sources the residual of
 each month holds: PPA/CfD/import, and any source that sold without a price in the data.
 The contribution of such a source is empty, not 0, and months that hold different

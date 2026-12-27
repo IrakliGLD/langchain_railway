@@ -49,6 +49,7 @@ from contracts.vector_knowledge import (  # noqa: E402
     VectorKnowledgeMode,
 )
 from core.llm import SummaryEnvelope  # noqa: E402
+from knowledge.legal_list_cases import LIST_CASES_HEADING  # noqa: E402
 from models import QueryContext  # noqa: E402
 from skills.loader import load_reference  # noqa: E402
 from utils.request_deadline import (  # noqa: E402
@@ -334,6 +335,24 @@ def test_legal_answer_is_requested_only_once(monkeypatch, answer_kind, skills):
     assert "claims" not in prompt.partition("ATOMIC LIST CONTRACT")[2]
 
 
+@pytest.mark.parametrize("skills", [True, False])
+@pytest.mark.parametrize(
+    "answer_kind, cases, asked",
+    [("list", True, True), ("list", False, False), ("explanation", True, False)],
+)
+def test_a_list_tells_for_whom_it_is_different(monkeypatch, answer_kind, cases, asked, skills):
+    """An exporter registers with two documents of the eleven. The answer left that out."""
+    passages = "EXTERNAL_SOURCE_PASSAGES:\n[1] Market rules"
+    if cases:
+        passages += f"\n\n{LIST_CASES_HEADING} (explained):\n- 4.2"
+    _schema, prompt = _summary_request(
+        monkeypatch, answer_kind=answer_kind, response_mode="knowledge_primary", skills=skills, vector_knowledge=passages
+    )
+
+    rules = prompt.partition("ATOMIC LIST CONTRACT")[2]
+    assert ("each point in LIST_CASES" in rules) == asked
+
+
 @pytest.mark.parametrize("answer_kind", ["list", "explanation"])
 def test_answers_from_data_still_request_claims(monkeypatch, answer_kind):
     schema, _prompt = _summary_request(
@@ -480,6 +499,7 @@ def test_the_length_rule_says_what_may_not_be_left_out(monkeypatch, seconds):
 
     assert "overrides every other length" in contract
     assert "every item of a list" in contract
+    assert "each group for which that list is different" in contract
     assert "whom a rule applies to" in contract
     assert "suspended" in contract
     assert "say in one sentence what is only summarized" in contract

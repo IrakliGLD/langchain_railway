@@ -49,6 +49,8 @@ where `<X>` was correct and `<Y>` is "safer" (`KNOWLEDGE` or `TIMESERIES`). The 
 
 **Also check the writing time**: the model used to write every legal answer twice, in the answer and in `claims`. The second copy was 15–32% of four real list replies (2026-12-24), and both first runs hit the request deadline. A legal answer is now requested without `claims`, and a list names the law once above its items instead of after each one. With the full search, two real comparisons still took 121 and 141 s at high effort (2026-12-25), so a legal answer now thinks at most at `medium`.
 
+**Also check the points that change the list**: a legal list can be shorter for some groups. Points 4.1 to 4.3 of Article 3 (market rules) name the group and the documents only by letter, and answers left them out (2026-12-26). The packer now explains the letters in `LIST_CASES`. If such a point is missing from an answer, look for it in `list_cases` of the stage 0.3 trace first.
+
 **Also check the references**: the prompt said how to write an article reference but not that one is required, and one real comparison had none. `LEGAL REFERENCE CONTRACT` in the prompt now requires them, and `article_references` in the `answer_boundary` trace counts them.
 
 **OBSERVED** (2026-05-09): "who can trade on the exchange during transitory model" — LLM correctly emitted `LIST`, code overrode to `KNOWLEDGE`, narrative output added "Commercial Importers (Traders)" which was not in the source. Fix in progress (Phase 3 of the 2026-05 fix series).

@@ -29,10 +29,11 @@ from contracts.vector_knowledge import (
     VectorRetrievalOutcome,
     VectorRetrievalTier,
 )
+from knowledge.legal_list_cases import LIST_CASES_HEADING, parse_list_cases
 from knowledge.legal_terms import parse_definitions, terms_used
 from knowledge.library_documents import document_label
 from knowledge.vector_reference_parser import (
-    PARAGRAPH_NUMBER,
+    PARAGRAPH_START_RE,
     canonical_paragraph_number,
     cited_document,
     own_article_paragraphs,
@@ -213,6 +214,8 @@ class PackedVectorPrompt:
     dropped_expansion_count: int = 0
     # The terms whose definitions follow the passages.
     defined_terms: tuple[str, ...] = ()
+    # ``3: 4.1`` for point 4.1 of Article 3, whose letters are explained.
+    list_cases: tuple[str, ...] = ()
 
 
 def _extract_bridge_topics(
@@ -955,8 +958,9 @@ WHOLE_ARTICLE_MAX_CHARS = 8_000
 # another one take about 5,000.
 DEFINITIONS_MAX_CHARS = 5_000
 
-# The line that starts a paragraph: ``**პუნქტი 7.** ...``.
-_PARAGRAPH_START_RE = re.compile(rf"^[^\w\n]*პუნქტი\s+({PARAGRAPH_NUMBER})", re.MULTILINE)
+# The space for what the letters in LIST_CASES mean, also besides the passages. The
+# question about registration documents takes 3,400 characters.
+LIST_CASES_MAX_CHARS = 6_000
 
 
 def _cited_part_first(
@@ -973,7 +977,7 @@ def _cited_part_first(
     text_before = ""
     for chunk in chunks:
         text = chunk.text_content
-        starts = list(_PARAGRAPH_START_RE.finditer(text))
+        starts = list(PARAGRAPH_START_RE.finditer(text))
         opening = (text[: starts[0].start()] if starts else text).strip()
         # A chunk repeats the end of the one before it. That is not more of the paragraph.
         continuing.append(None if text_before.endswith(opening) else last_paragraph)
@@ -1003,12 +1007,12 @@ def _cited_part_first(
 
 def _opening(chunk: VectorChunkRecord) -> str:
     """The text of a chunk before the first paragraph that starts in it."""
-    start = _PARAGRAPH_START_RE.search(chunk.text_content)
+    start = PARAGRAPH_START_RE.search(chunk.text_content)
     return (chunk.text_content[: start.start()] if start else chunk.text_content).strip()
 
 
 def _paragraph_starts(chunk: VectorChunkRecord) -> list[str]:
-    return [canonical_paragraph_number(start.group(1)) for start in _PARAGRAPH_START_RE.finditer(chunk.text_content)]
+    return [canonical_paragraph_number(start.group(1)) for start in PARAGRAPH_START_RE.finditer(chunk.text_content)]
 
 
 def _rest_of_paragraphs(found: VectorChunkRecord, article: dict[int, VectorChunkRecord]) -> list[VectorChunkRecord]:
@@ -1378,6 +1382,32 @@ def _format_definitions(
     return "\n".join([heading, *(line for source, lines in entries.items() for line in (source, *lines))]), names
 
 
+def _format_list_cases(chunks: list[VectorChunkRecord], *, max_chars: int) -> tuple[str, list[str]]:
+    """Return what the points that cite a list by letter mean, and their places."""
+    lines = [
+        f"{LIST_CASES_HEADING} (points of the passages above that apply some items of a list in their article; "
+        "each letter is followed by its item):"
+    ]
+    size = len(lines[0])
+    source = ""
+    names: list[str] = []
+    for case in parse_list_cases(chunks):
+        uses = (
+            f"პუნქტი {paragraph}: " + ", ".join(f"„{letter}“ {text}".rstrip() for letter, text in items)
+            for paragraph, items in case.uses
+        )
+        header = f"{document_label(case.chunk)} | section: {case.chunk.section_title}"
+        new = [*([] if header == source else [header]), f"- პუნქტი {case.point} | {' | '.join(uses)}"]
+        cost = sum(len(line) + 1 for line in new)
+        if size + cost > max_chars:
+            continue
+        size += cost
+        source = header
+        lines.extend(new)
+        names.append(f"{case.chunk.article_number}: {case.point}")
+    return ("\n".join(lines), names) if names else ("", [])
+
+
 def _format_chunk_header(
     chunk,
     *,
@@ -1537,10 +1567,11 @@ def pack_vector_knowledge_for_prompt(
        remaining budget when ``VECTOR_ADJACENCY_MODE == "on"``. Tagged
        ``| adjacent``.
 
-    After the passages come the definitions (``bundle.definition_chunks``) that
-    the laws give to the terms used in them, when
-    ``VECTOR_REFERENCE_EXPANSION_MODE == "on"``. They take up to
-    ``DEFINITIONS_MAX_CHARS`` besides ``max_chars``.
+    After the passages come, when ``VECTOR_REFERENCE_EXPANSION_MODE == "on"``,
+    the points that cite a list by letter with what the letters mean, up to
+    ``LIST_CASES_MAX_CHARS``, and the definitions (``bundle.definition_chunks``)
+    that the laws give to the terms used, up to ``DEFINITIONS_MAX_CHARS``. Both
+    take their space besides ``max_chars``.
 
     Either expansion list is independently env-gated; either can be
     "off" while the other is "on". Both gated off → byte-identical to
@@ -1631,6 +1662,11 @@ def pack_vector_knowledge_for_prompt(
         )
         _try_pack_expansion(ordered_adj, tag="adjacent")
 
+    list_cases, case_names = "", []
+    if get_reference_expansion_mode() == "on":
+        list_cases, case_names = _format_list_cases(
+            [chunk for _index, chunk in packed_places.values()], max_chars=LIST_CASES_MAX_CHARS
+        )
     definitions, defined_terms = "", []
     if get_reference_expansion_mode() == "on" and bundle.definition_chunks:
         definitions, defined_terms = _format_definitions(
@@ -1638,12 +1674,13 @@ def pack_vector_knowledge_for_prompt(
         )
 
     return PackedVectorPrompt(
-        prompt="\n\n".join([*parts, definitions] if definitions else parts),
+        prompt="\n\n".join([*parts, *(section for section in (list_cases, definitions) if section)]),
         headers=headers,
         truncated=truncated,
         dropped_primary_count=dropped_primary,
         dropped_expansion_count=dropped_expansion,
         defined_terms=tuple(defined_terms),
+        list_cases=tuple(case_names),
     )
 
 
