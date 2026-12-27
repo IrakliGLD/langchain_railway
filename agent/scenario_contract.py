@@ -419,14 +419,21 @@ _ASKS_RULES_RE = re.compile(
     r"დოკუმენტ|რეგისტრ|ლიცენზი|განაცხად|წეს|პირობ|მოთხოვნ|документ|регистр|лиценз|заяв|правил|услови|требован",
     re.I,
 )
-_COMPARES_WITH_RETAIL_RE = re.compile(
-    r"\b(?:cheap|expensive|retail|tariff|suppliers?\b)|იაფ|ძვირ|ტარიფ|საცალო|მიმწოდებელ|дешев|дорож|тариф|рознич|поставщик", re.I
+_CHEAPER_RE = re.compile(r"\bcheap|\bexpensive|იაფ|ძვირ|дешев|дорож", re.I)
+_COMPARES_RE = re.compile(
+    r"\bcompar|\bthan\b(?!\s*[\d$€])|\bversus\b|\bvs\b|\binstead\b|შედარ|ვიდრე|ნაცვლად|сравн|\bчем\b(?!\s*\d)|вместо", re.I
 )
+_RETAIL_RE = re.compile(r"\bretail|\btariff|\bsupplier|ტარიფ|საცალო|მიმწოდებ|тариф|рознич|поставщик", re.I)
 _ASKS_WHY_RE = re.compile(r"\bwhy\b|რატომ|почему", re.I)
 
 
 def settlement_approved() -> bool:
     return "settlement" in config.APPROVED_CALCULATIONS
+
+
+def _compares_with_retail(text: str) -> bool:
+    """Whether a contract is weighed against a retail price. The word "supplier" or "tariff" alone does not say so."""
+    return bool(_CHEAPER_RE.search(text) or (_COMPARES_RE.search(text) and _RETAIL_RE.search(text)))
 
 
 def asks_for_settlement(query: str) -> bool:
@@ -447,9 +454,7 @@ def asks_for_settlement(query: str) -> bool:
     if settled and _PURCHASE_CONTRACT_RE.search(text):
         return True
     named = _PURCHASE_CONTRACT_RE.search(text) or _ANY_CONTRACT_RE.search(text)
-    return bool(
-        named and money and (energy or _PLANT_SIZE_RE.search(text)) and not _COMPARES_WITH_RETAIL_RE.search(text)
-    )
+    return bool(named and money and (energy or _PLANT_SIZE_RE.search(text)) and not _compares_with_retail(text))
 
 
 def ground_scenario_request(

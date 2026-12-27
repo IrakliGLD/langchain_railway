@@ -209,6 +209,14 @@ CONTRACT_PAYMENTS = [
     "ხელშეკრულებით ვყიდი 120 მგვტსთ-ს 60 დოლარად. რა შემოსავალი მექნება?",
     "По моему PPA цена 60 USD/MWh, поставка 120 MWh. Сколько я получу?",
     "По договору продаю 120 МВт·ч по 60 долларов. Какой будет доход?",
+    # The word "supplier", "retail" or "tariff" does not make it a comparison with a retail price.
+    "How much will the supplier be paid under the contract for 500 MWh at $60?",
+    "Our contract tariff is 60 USD/MWh for more than 500 MWh. How much money do we earn?",
+    "What does a retail supplier earn under a contract at 60 USD/MWh for 500 MWh?",
+    "How much do I get paid under my PPA at 60 USD/MWh for 500 MWh compared with the balancing price?",
+    "რამდენს მიიღებს მიმწოდებელი ხელშეკრულებით, თუ მიაწვდის 500 მგვტსთ-ს 60 აშშ დოლარად?",
+    "ხელშეკრულების ტარიფია 60 დოლარი, მივაწოდე 500 მგვტსთ. რა შემოსავალი მექნება?",
+    "Сколько получит поставщик по договору за 500 МВтч по цене 60 долларов?",
 ]
 
 
@@ -233,6 +241,12 @@ def test_a_payment_under_a_ppa_reaches_no_model(mode, monkeypatch, unapproved):
     # Buying under a contract or at the regulated tariff is a comparison of prices.
     "Is it cheaper to buy 500 MWh a month under a contract at 60 USD/MWh than at the regulated tariff, and what would I pay?",
     "How much does a household pay for 300 kWh at 0.25 GEL/kWh?",
+    "Compare what I pay for 500 MWh under a contract at 60 USD/MWh and at the regulated tariff.",
+    "What do I pay for 500 MWh under a contract at 60 USD/MWh instead of buying from the supplier?",
+    "Would I pay more for 500 MWh under a contract at 60 USD/MWh than to a universal supplier?",
+    "რამდენს გადავიხდი 500 მგვტსთ-ში ხელშეკრულებით 60 დოლარად საცალო ტარიფთან შედარებით?",
+    "ხელშეკრულებით 500 მგვტსთ-ს 60 დოლარად ვიყიდი. მეტს გადავიხდი, ვიდრე მიმწოდებელთან?",
+    "Сколько я заплачу за 500 МВтч по договору по 60 долларов по сравнению с тарифом?",
 ])
 def test_a_question_about_rules_or_retail_prices_does_not_meet_the_switch(query):
     assert not scenario_contract.asks_for_settlement(query)
