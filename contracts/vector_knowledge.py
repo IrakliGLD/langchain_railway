@@ -353,6 +353,10 @@ class VectorKnowledgeBundle(BaseModel):
     # The rest of each paragraph that a chunk in ``chunks`` has only a part of.
     # Follows ``VECTOR_ADJACENCY_MODE`` too.
     paragraph_chunks: List[VectorChunkRecord] = Field(default_factory=list)
+    # The points of a found article, too long to come whole, that apply some items
+    # of a list in the passages, with the other lists that they cite.
+    # Follows ``VECTOR_ADJACENCY_MODE`` too.
+    list_point_chunks: List[VectorChunkRecord] = Field(default_factory=list)
     # The rest of each short article that was found or cited.
     # Follows ``VECTOR_ADJACENCY_MODE`` too.
     article_chunks: List[VectorChunkRecord] = Field(default_factory=list)

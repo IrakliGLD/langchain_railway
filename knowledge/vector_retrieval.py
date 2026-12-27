@@ -8,6 +8,7 @@ import re
 import threading
 from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Optional
 
 log = logging.getLogger("Enai")
@@ -29,7 +30,7 @@ from contracts.vector_knowledge import (
     VectorRetrievalOutcome,
     VectorRetrievalTier,
 )
-from knowledge.legal_list_cases import LIST_CASES_HEADING, parse_list_cases
+from knowledge.legal_list_cases import LIST_CASES_HEADING, paragraphs_with_items, parse_list_cases
 from knowledge.legal_terms import parse_definitions, terms_used
 from knowledge.library_documents import document_label
 from knowledge.vector_reference_parser import (
@@ -211,6 +212,8 @@ class PackedVectorPrompt:
     # semantic match. Counting them apart separates real knowledge loss
     # from the context bleed the packer deprioritises on purpose.
     dropped_primary_count: int = 0
+    # The positions of the passages that did not fit, by the key of the document and the article.
+    dropped: dict[str, list[int]] = dataclass_field(default_factory=dict)
     dropped_expansion_count: int = 0
     # The terms whose definitions follow the passages.
     defined_terms: tuple[str, ...] = ()
@@ -830,7 +833,9 @@ def retrieve_vector_knowledge(
             bundle.reference_chunks = resolve_reference_chunks(bundle, store=store)
             bundle.definition_chunks = resolve_definition_chunks(bundle, store=store)
         if _adjacency_mode() != "off" and bundle.chunks:
-            bundle.article_chunks = resolve_article_chunks(bundle, store=store)
+            articles = _ArticlesOnce(store)
+            bundle.article_chunks = resolve_article_chunks(bundle, store=articles)
+            bundle.list_point_chunks = resolve_list_point_chunks(bundle, store=articles)
         return bundle
     except Exception as exc:
         safe_reason = _safe_failure_reason(exc)
@@ -1289,6 +1294,55 @@ def resolve_reference_chunks(
     return references
 
 
+class _ArticlesOnce:
+    """Answers both lookups of whole articles from one database read."""
+
+    def __init__(self, store: "KnowledgeVectorStore") -> None:
+        self._store = store
+        self._read: dict[tuple[tuple[str, str], ...], list[VectorChunkRecord]] = {}
+
+    def fetch_chunks_by_article(self, pairs: list[tuple[str, str]]) -> list[VectorChunkRecord]:
+        key = tuple(pairs)
+        if key not in self._read:
+            self._read[key] = self._store.fetch_chunks_by_article(pairs)
+        return self._read[key]
+
+
+def _found_and_cited_articles(
+    bundle: Optional[VectorKnowledgeBundle], store: "KnowledgeVectorStore" | None
+) -> dict[tuple[str, str], list[VectorChunkRecord]]:
+    """Return every chunk of the articles that were found, then of those cited, each in reading order."""
+    if bundle is None or bundle.unavailable:
+        return {}
+    wanted = list(
+        dict.fromkeys(
+            (chunk.document_id, chunk.article_number)
+            for chunk in [*bundle.chunks, *bundle.reference_chunks]
+            if chunk.document_id and chunk.article_number
+        )
+    )
+    if not wanted:
+        return {}
+    if store is None:
+        from knowledge.vector_store import KnowledgeVectorStore
+
+        store = KnowledgeVectorStore()
+    try:
+        fetched = store.fetch_chunks_by_article(wanted)
+    except Exception as exc:
+        log.warning("Article expansion failed; continuing without it: %s", exc)
+        return {}
+
+    articles: dict[tuple[str, str], list[VectorChunkRecord]] = {key: [] for key in wanted}
+    for chunk in sorted(fetched, key=lambda chunk: int(chunk.chunk_index or 0)):
+        articles.setdefault((chunk.document_id, chunk.article_number), []).append(chunk)
+    return articles
+
+
+def _comes_whole(article: list[VectorChunkRecord]) -> bool:
+    return sum(len(part.text_content) for part in article) <= WHOLE_ARTICLE_MAX_CHARS
+
+
 def resolve_article_chunks(
     bundle: Optional[VectorKnowledgeBundle],
     *,
@@ -1299,39 +1353,47 @@ def resolve_article_chunks(
     Found articles first, then cited ones, each in reading order. An article of
     more than ``WHOLE_ARTICLE_MAX_CHARS`` gives nothing.
     """
-    if bundle is None or bundle.unavailable:
+    articles = _found_and_cited_articles(bundle, store)
+    if not articles:
         return []
-    known = [*bundle.chunks, *bundle.paragraph_chunks, *bundle.reference_chunks]
-    wanted = list(
-        dict.fromkeys(
-            (chunk.document_id, chunk.article_number)
-            for chunk in [*bundle.chunks, *bundle.reference_chunks]
-            if chunk.document_id and chunk.article_number
-        )
-    )
-    if not wanted:
-        return []
-    if store is None:
-        from knowledge.vector_store import KnowledgeVectorStore
-
-        store = KnowledgeVectorStore()
-    try:
-        fetched = store.fetch_chunks_by_article(wanted)
-    except Exception as exc:
-        log.warning("Article expansion failed; continuing without it: %s", exc)
-        return []
-
-    articles: dict[tuple[str, str], list[VectorChunkRecord]] = defaultdict(list)
-    for chunk in sorted(fetched, key=lambda chunk: int(chunk.chunk_index or 0)):
-        articles[(chunk.document_id, chunk.article_number)].append(chunk)
-    seen = {chunk.id for chunk in known}
+    seen = {chunk.id for chunk in (*bundle.chunks, *bundle.paragraph_chunks, *bundle.reference_chunks)}
     return [
-        chunk
-        for key in wanted
-        if sum(len(part.text_content) for part in articles[key]) <= WHOLE_ARTICLE_MAX_CHARS
-        for chunk in articles[key]
-        if chunk.id not in seen
+        chunk for article in articles.values() if _comes_whole(article) for chunk in article if chunk.id not in seen
     ]
+
+
+def _paragraph(article: list[VectorChunkRecord], number: str) -> list[VectorChunkRecord]:
+    """Return the chunks of one paragraph, or none if it has more than ``WHOLE_PARAGRAPH_LIMIT``."""
+    chunks, _rest = _cited_part_first(article, [number])
+    return chunks if len(chunks) <= WHOLE_PARAGRAPH_LIMIT else []
+
+
+def resolve_list_point_chunks(
+    bundle: Optional[VectorKnowledgeBundle],
+    *,
+    store: "KnowledgeVectorStore" | None = None,
+) -> list[VectorChunkRecord]:
+    """Return the points of long found articles that apply some items of a list in the passages.
+
+    A list alone is a wrong answer for whoever a later point asks for less, or for
+    something else. After the points come the other lists that they cite. In the
+    laws of 2026-12-27 one article gives at most eight chunks, 7,000 characters.
+    """
+    articles = _found_and_cited_articles(bundle, store)
+    if not articles:
+        return []
+    known = {chunk.id for chunk in (*bundle.chunks, *bundle.paragraph_chunks, *bundle.reference_chunks)}
+    brought: dict[str, VectorChunkRecord] = {}
+    for key in dict.fromkeys((chunk.document_id, chunk.article_number) for chunk in bundle.chunks):
+        article = articles.get(key, [])
+        if _comes_whole(article):
+            continue
+        lists = paragraphs_with_items(article, known)
+        cases = [case for case in parse_list_cases(article) if any(paragraph in lists for paragraph, _ in case.uses)]
+        points = [_paragraph(article, case.point.partition(" ")[0]) or [case.chunk] for case in cases]
+        cited = [_paragraph(article, paragraph) for case in cases for paragraph, _ in case.uses]
+        brought.update((chunk.id, chunk) for part in (*points, *cited) for chunk in part if chunk.id not in known)
+    return list(brought.values())
 
 
 def resolve_definition_chunks(
@@ -1551,15 +1613,18 @@ def pack_vector_knowledge_for_prompt(
     2. **The rest of found paragraphs** (``bundle.paragraph_chunks``) —
        what a primary has only a part of, such as the items of a list.
        Packed when ``VECTOR_ADJACENCY_MODE == "on"``, tagged ``| adjacent``.
-    3. **References** (``bundle.reference_chunks``) — chunks the
+    3. **The points that change a list** (``bundle.list_point_chunks``) in the
+       passages above. Packed when ``VECTOR_ADJACENCY_MODE == "on"``,
+       tagged ``| adjacent``.
+    4. **References** (``bundle.reference_chunks``) — chunks the
        primary cited explicitly via ``outgoing_refs``. Packed under the
        remaining budget when ``VECTOR_REFERENCE_EXPANSION_MODE == "on"``.
        Higher signal than adjacency because the citing chunk
        *deliberately* referred to them. Tagged ``| referenced``.
-    4. **The rest of short articles** (``bundle.article_chunks``) that were
+    5. **The rest of short articles** (``bundle.article_chunks``) that were
        found or cited. Packed when ``VECTOR_ADJACENCY_MODE == "on"``, tagged
        ``| adjacent``.
-    5. **Adjacency** (``bundle.adjacent_chunks``) — siblings by
+    6. **Adjacency** (``bundle.adjacent_chunks``) — siblings by
        ``chunk_index``. Packed last because they're "context bleed"
        rather than an intentional cross-reference. Packed under the
        remaining budget when ``VECTOR_ADJACENCY_MODE == "on"``. Tagged
@@ -1591,6 +1656,7 @@ def pack_vector_knowledge_for_prompt(
     truncated = False
     dropped_primary = 0
     dropped_expansion = 0
+    not_packed: dict[str, VectorChunkRecord] = {}
     next_index = 1
     for chunk in bundle.chunks:
         header = _format_chunk_header(chunk, index=next_index)
@@ -1599,6 +1665,7 @@ def pack_vector_knowledge_for_prompt(
         if total_chars + len(entry) + 2 > max_chars:
             truncated = True
             dropped_primary += 1
+            not_packed[chunk.id] = chunk
             continue
         packed_ids.add(chunk.id)
         packed_places[(chunk.document_id, chunk.chunk_index)] = (next_index, chunk)
@@ -1629,6 +1696,7 @@ def pack_vector_knowledge_for_prompt(
             if total_chars + len(entry) + 2 > max_chars:
                 truncated = True
                 dropped_expansion += 1
+                not_packed[chunk.id] = chunk
                 continue
             packed_ids.add(chunk.id)
             packed_places[(chunk.document_id, chunk.chunk_index)] = (next_index, chunk)
@@ -1640,6 +1708,7 @@ def pack_vector_knowledge_for_prompt(
     # The rest of what was found matters more than what it cites.
     if get_adjacency_mode() == "on":
         _try_pack_expansion(bundle.paragraph_chunks, tag="adjacent")
+        _try_pack_expansion(bundle.list_point_chunks, tag="adjacent")
 
     # Phase B.4 cutover: pack reference chunks before adjacency. References
     # carry higher signal — the citing chunk explicitly cited them — so
@@ -1671,11 +1740,17 @@ def pack_vector_knowledge_for_prompt(
             "\n".join(parts[1:]), list(bundle.definition_chunks), max_chars=DEFINITIONS_MAX_CHARS
         )
 
+    dropped: dict[str, list[int]] = defaultdict(list)
+    for chunk in not_packed.values():
+        if chunk.id not in packed_ids:
+            dropped[f"{chunk.source_key or document_label(chunk)} {chunk.article_number or ''}".strip()].append(chunk.chunk_index)
+
     return PackedVectorPrompt(
         prompt="\n\n".join([*parts, *(section for section in (list_cases, definitions) if section)]),
         headers=headers,
         truncated=truncated,
         dropped_primary_count=dropped_primary,
+        dropped=dropped,
         dropped_expansion_count=dropped_expansion,
         defined_terms=tuple(defined_terms),
         list_cases=tuple(case_names),

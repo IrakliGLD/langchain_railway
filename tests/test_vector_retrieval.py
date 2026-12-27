@@ -3332,6 +3332,7 @@ def test_a_passage_that_does_not_fit_leaves_the_others_in(monkeypatch):
 
     assert [len(run) for run in re.findall("XX+", packed.prompt)] == [200, 210, 220, 230, 240]
     assert packed.truncated and (packed.dropped_primary_count, packed.dropped_expansion_count) == (1, 0)
+    assert packed.dropped == {"doc": [0]}
 
 
 def test_a_skipped_expansion_is_not_reported_as_lost_knowledge():

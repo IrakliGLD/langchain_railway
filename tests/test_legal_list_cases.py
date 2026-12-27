@@ -139,3 +139,135 @@ def test_no_section_without_such_points(monkeypatch):
     monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
     packed = vector_retrieval.pack_vector_knowledge_for_prompt(_bundle(ARTICLE[:2]), max_chars=9000)
     assert legal_list_cases.LIST_CASES_HEADING not in packed.prompt
+
+
+# A search that finds the list of documents. The points that change it are further on in an article that is too long to
+# come whole, and arrived only when the wording of the question happened to find them (live answers, 2026-12-27).
+def _long_article(*, filler=9_000):
+    texts = {
+        50: "**პუნქტი 2.** მონაწილეები არიან:\nბ.დ) ექსპორტიორი;\nგ) დისპეტჩერიზაციის ლიცენზიატი;\nდ) განაწილების ლიცენზიატი.",
+        51: "**პუნქტი 4.** მაძიებელმა უნდა წარადგინოს:\nა) განაცხადი;\nბ) ამონაწერი;",
+        52: "გ) ლიცენზიის ასლი;\nდ) საკუთრების დოკუმენტი.",
+        53: "**პუნქტი 4.1.** ამ მუხლის მე-2 პუნქტის „გ“ და „დ“ ქვეპუნქტების შემთხვევაში საჭიროა ამ მუხლის მე-4 პუნქტის „ა“ და „ბ“ ქვეპუნქტებით "
+            "გათვალისწინებული დოკუმენტაცია.",
+        54: "**პუნქტი 5.** ოპერატორი ათვალიერებს განაცხადს.",
+        55: "**პუნქტი 7.** მცირე ელექტროსადგურის შემთხვევაში",
+        56: "საჭიროა ამ მუხლის მე-4 პუნქტის „ა“ ქვეპუნქტით გათვალისწინებული დოკუმენტი.",
+        57: "**პუნქტი 8.** " + "ვადა " * (filler // 5),
+    }
+    return {index: _chunk(text, index) for index, text in texts.items()}
+
+
+class _Store:
+    def __init__(self, chunks):
+        self.chunks, self.reads = list(chunks), []
+
+    def fetch_chunks_by_article(self, pairs):
+        self.reads.append(list(pairs))
+        return [chunk for chunk in reversed(self.chunks) if (chunk.document_id, chunk.article_number) in pairs]
+
+
+def _points_for(found, article, **known):
+    bundle = _bundle([article[index] for index in found])
+    for name, indexes in known.items():
+        setattr(bundle, name, [article[index] for index in indexes])
+    return [chunk.chunk_index for chunk in vector_retrieval.resolve_list_point_chunks(bundle, store=_Store(article.values()))]
+
+
+@pytest.mark.parametrize("found, known", [
+    ([51], {"paragraph_chunks": [52]}),
+    ([52], {"paragraph_chunks": [51]}),
+    ([54], {"reference_chunks": [51, 52]}),
+])
+def test_a_list_in_the_prompt_brings_the_points_that_change_it(found, known):
+    """Then what else those points cite: point 4.1 names the participants by the letters of point 2."""
+    assert _points_for(found, _long_article(), **known) == [53, 55, 56, 50]
+
+
+def test_the_rest_of_the_list_comes_when_nothing_else_brought_it():
+    assert _points_for([51], _long_article()) == [53, 55, 56, 50, 52]
+
+
+def test_what_is_in_the_prompt_does_not_come_again():
+    assert _points_for([51, 53], _long_article(), paragraph_chunks=[52, 50]) == [55, 56]
+
+
+def test_a_found_passage_without_a_list_brings_no_points():
+    assert _points_for([54, 57], _long_article()) == []
+
+
+def test_only_the_points_that_change_the_found_list_come():
+    """Point 7 cites the documents and not the participants. The documents come with point 4.1, which cites both."""
+    assert _points_for([50], _long_article()) == [53, 51, 52]
+
+
+def test_a_very_long_point_brings_only_the_passage_that_cites_the_list():
+    """Article 16.1 of the market rules: a point of eight passages cites a list of thirteen, 17,000 characters together."""
+    limit = vector_retrieval.WHOLE_PARAGRAPH_LIMIT
+    texts = ["**პუნქტი 1.** სია:\nა) პირველი " + "სიტყვა " * 90 + ";"]
+    texts += [f"{chr(0x10D1 + n)}) " + f"სიტყვა{n} " * 90 + ";" for n in range(limit)]
+    texts += ["**პუნქტი 2.** " + "შესავალი " * 90]
+    texts += [f"გაგრძელება{n} " * 60 for n in range(limit)]
+    texts[-2] = "ამ მუხლის პირველი პუნქტის „ა“ ქვეპუნქტის შემთხვევაში. " + texts[-2]
+    article = {index: _chunk(text, index) for index, text in enumerate(texts)}
+    assert _points_for([1], article) == [len(texts) - 2]
+
+
+def test_a_short_article_comes_whole_anyway():
+    article = _long_article(filler=100)
+    assert _points_for([51], article) == []
+
+
+def test_letters_of_a_list_in_another_article_bring_nothing():
+    article = _long_article()
+    article[90] = _chunk("**პუნქტი 1.** სია:\nა) სხვა;", 90, article="7")
+    assert _points_for([90], article) == []
+
+
+def test_without_the_database_the_answer_has_what_was_found():
+    class _Down:
+        def fetch_chunks_by_article(self, _pairs):
+            raise RuntimeError("db down")
+
+    assert vector_retrieval.resolve_list_point_chunks(_bundle([_long_article()[51]]), store=_Down()) == []
+    assert vector_retrieval.resolve_list_point_chunks(None, store=_Down()) == []
+
+
+def test_the_points_are_packed_before_what_is_cited_or_near(monkeypatch):
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
+    article = _long_article()
+    bundle = _bundle([article[51]])
+    bundle.paragraph_chunks, bundle.list_point_chunks = [article[52]], [article[53]]
+    bundle.reference_chunks = [_chunk("სხვა მუხლი " * 30, 200, article="20")]
+    bundle.adjacent_chunks = [_chunk("მეზობელი " * 30, 201, article="21")]
+
+    whole = vector_retrieval.pack_vector_knowledge_for_prompt(bundle, max_chars=9000)
+    places = [whole.prompt.index(text) for text in ("ბ) ამონაწერი", "ლიცენზიის ასლი", "პუნქტი 4.1", "სხვა მუხლი", "მეზობელი")]
+    assert places == sorted(places)
+
+    tight = vector_retrieval.pack_vector_knowledge_for_prompt(bundle, max_chars=700)
+    assert "**პუნქტი 4.1.**" in tight.prompt and "სხვა მუხლი" not in tight.prompt
+    assert tight.dropped == {"transitory_market_rules 20": [200], "transitory_market_rules 21": [201]}
+
+
+@pytest.mark.parametrize("mode, brought", [("on", [53, 55, 56, 50, 52]), ("off", [])])
+def test_a_search_reads_each_article_once(mode, brought, monkeypatch):
+    from tests.test_vector_retrieval import FakeEmbeddingProvider
+
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", mode)
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "off")
+    article = _long_article()
+
+    class _Search(_Store):
+        def search_chunks(self, **_kwargs):
+            return [article[51].model_copy(update={"similarity_score": 0.9})]
+
+        def fetch_chunks_by_index(self, _pairs):
+            return []
+
+    store = _Search(article.values())
+    bundle = vector_retrieval.retrieve_vector_knowledge(
+        "documents", retrieval_mode=VectorKnowledgeMode.active, store=store, embedding_provider=FakeEmbeddingProvider())
+    assert [chunk.chunk_index for chunk in bundle.list_point_chunks] == brought
+    assert len(store.reads) == (1 if brought else 0)

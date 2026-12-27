@@ -8,7 +8,7 @@ point alone learns neither whom it covers nor what it asks for.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 
 from contracts.vector_knowledge import VectorChunkRecord
@@ -58,9 +58,8 @@ def _repeated(lines: list[str], before: list[str]) -> int:
     return 0
 
 
-def _cases_in_article(chunks: list[VectorChunkRecord]) -> list[ListCase]:
-    items: dict[str, dict[str, str]] = {}
-    cited: dict[str, tuple[VectorChunkRecord, list[tuple[str, list[str]]]]] = {}
+def _places(chunks: list[VectorChunkRecord]) -> Iterator[tuple[VectorChunkRecord, str, str, str | None, str]]:
+    """Each new line of an article with its chunk, its point, the letter of its item, and the item's text if one starts here."""
     point = letter = ""
     before: VectorChunkRecord | None = None
     for chunk in chunks:
@@ -77,12 +76,28 @@ def _cases_in_article(chunks: list[VectorChunkRecord]) -> list[ListCase]:
                 point, letter = start.group(1), ""
             elif item is not None:
                 letter = canonical_item_letter(item["letter"])
-                known = items.setdefault(canonical_paragraph_number(point), {}) if point else {}
-                if len(item["text"]) > len(known.get(letter, "")):
-                    known[letter] = item["text"]
-            found = own_article_items(line) if point else []
-            if found:
-                cited.setdefault(f"{point} „{letter}“" if letter else point, (chunk, []))[1].extend(found)
+            if point:
+                yield chunk, point, letter, item["text"] if start is None and item is not None else None, line
+
+
+def paragraphs_with_items(article: list[VectorChunkRecord], held: Collection[str]) -> set[str]:
+    """Return the paragraphs that list items in the chunks with the ids ``held``, given the whole article in order."""
+    return {
+        canonical_paragraph_number(point) for chunk, point, _, text, _ in _places(article) if text is not None and chunk.id in held
+    }
+
+
+def _cases_in_article(chunks: list[VectorChunkRecord]) -> list[ListCase]:
+    items: dict[str, dict[str, str]] = {}
+    cited: dict[str, tuple[VectorChunkRecord, list[tuple[str, list[str]]]]] = {}
+    for chunk, point, letter, text, line in _places(chunks):
+        if text is not None:
+            known = items.setdefault(canonical_paragraph_number(point), {})
+            if len(text) > len(known.get(letter, "")):
+                known[letter] = text
+        found = own_article_items(line)
+        if found:
+            cited.setdefault(f"{point} „{letter}“" if letter else point, (chunk, []))[1].extend(found)
 
     cases = []
     for name, (chunk, found) in cited.items():
@@ -110,4 +125,4 @@ def parse_list_cases(chunks: Sequence[VectorChunkRecord]) -> list[ListCase]:
     ]
 
 
-__all__ = ["ITEM_MAX_CHARS", "LIST_CASES_HEADING", "ListCase", "parse_list_cases"]
+__all__ = ["ITEM_MAX_CHARS", "LIST_CASES_HEADING", "ListCase", "paragraphs_with_items", "parse_list_cases"]
