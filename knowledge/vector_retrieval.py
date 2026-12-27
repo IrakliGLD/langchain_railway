@@ -1546,10 +1546,8 @@ def pack_vector_knowledge_for_prompt(
     Pack order (Phase B.4):
 
     1. **Primary** (``bundle.chunks``) — direct semantic matches. Always
-       packs first; never displaced by expansion chunks. Truncating a
-       primary sets ``truncated=True`` AND aborts the expansion passes
-       (no point fitting a low-signal expansion when a higher-signal
-       primary already didn't fit).
+       packs first; never displaced by expansion chunks. One that does not
+       fit is left out and sets ``truncated=True``; the others still go in.
     2. **The rest of found paragraphs** (``bundle.paragraph_chunks``) —
        what a primary has only a part of, such as the items of a list.
        Packed when ``VECTOR_ADJACENCY_MODE == "on"``, tagged ``| adjacent``.
@@ -1600,8 +1598,8 @@ def pack_vector_knowledge_for_prompt(
         entry = f"{header}\n{body}"
         if total_chars + len(entry) + 2 > max_chars:
             truncated = True
-            dropped_primary = len(bundle.chunks) - len(headers)
-            break
+            dropped_primary += 1
+            continue
         packed_ids.add(chunk.id)
         packed_places[(chunk.document_id, chunk.chunk_index)] = (next_index, chunk)
         parts.append(entry)
@@ -1640,23 +1638,23 @@ def pack_vector_knowledge_for_prompt(
             next_index += 1
 
     # The rest of what was found matters more than what it cites.
-    if not dropped_primary and get_adjacency_mode() == "on":
+    if get_adjacency_mode() == "on":
         _try_pack_expansion(bundle.paragraph_chunks, tag="adjacent")
 
     # Phase B.4 cutover: pack reference chunks before adjacency. References
     # carry higher signal — the citing chunk explicitly cited them — so
     # they earn the remaining budget first when both expansion lists are on.
-    if not dropped_primary and get_reference_expansion_mode() == "on" and bundle.reference_chunks:
+    if get_reference_expansion_mode() == "on" and bundle.reference_chunks:
         ordered_refs = _sort_references_by_parent_score(
             list(bundle.chunks), list(bundle.reference_chunks)
         )
         _try_pack_expansion(ordered_refs, tag="referenced")
 
-    if not dropped_primary and get_adjacency_mode() == "on":
+    if get_adjacency_mode() == "on":
         _try_pack_expansion(bundle.article_chunks, tag="adjacent")
 
     # Phase A.3 cutover: pack adjacency chunks last under remaining budget.
-    if not dropped_primary and get_adjacency_mode() == "on" and bundle.adjacent_chunks:
+    if get_adjacency_mode() == "on" and bundle.adjacent_chunks:
         ordered_adj = _sort_adjacent_by_parent_score(
             list(bundle.chunks), list(bundle.adjacent_chunks)
         )

@@ -3318,6 +3318,22 @@ def test_packing_separates_a_lost_primary_from_a_skipped_expansion():
     assert packed.dropped_expansion_count == 0
 
 
+def test_a_passage_that_does_not_fit_leaves_the_others_in(monkeypatch):
+    """A first passage of 37,060 characters used to empty the prompt: packing stopped at it (audit F47)."""
+    monkeypatch.setenv("VECTOR_ADJACENCY_MODE", "on")
+    monkeypatch.setenv("VECTOR_REFERENCE_EXPANSION_MODE", "on")
+    long, short, rest, cited, article, beside = (_packing_chunk(index, size) for index, size in enumerate([37_060, 200, 210, 220, 230, 240]))
+    bundle = VectorKnowledgeBundle(
+        query="q", retrieval_mode=VectorKnowledgeMode.active, strategy=RetrievalStrategy.hybrid, top_k=2, chunk_count=2,
+        chunks=[long, short], paragraph_chunks=[rest], reference_chunks=[cited], article_chunks=[article], adjacent_chunks=[beside],
+    )
+
+    packed = pack_vector_knowledge_for_prompt(bundle, max_chars=9000)
+
+    assert [len(run) for run in re.findall("XX+", packed.prompt)] == [200, 210, 220, 230, 240]
+    assert packed.truncated and (packed.dropped_primary_count, packed.dropped_expansion_count) == (1, 0)
+
+
 def test_a_skipped_expansion_is_not_reported_as_lost_knowledge():
     """Every primary fits; only a sibling is skipped. Not the same failure."""
 
