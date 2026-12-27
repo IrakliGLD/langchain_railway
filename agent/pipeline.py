@@ -59,6 +59,7 @@ from agent.provenance import (
     stamp_provenance,
     tool_invocation_hash,
 )
+from agent.question_interpretation import leading_question
 from agent.render_fitness import df_date_span, period_bounds_from_hint
 from agent.report_evidence import build_report_narrative_items
 from agent.report_intent import report_context_requires_table
@@ -74,10 +75,12 @@ from agent.router import (
     match_tool,
 )
 from agent.scenario_contract import (
+    asks_for_settlement,
     extract_scenario_requests,
     ground_scenario_request,
     is_cross_metric_counterfactual,
     query_has_scenario_parameter,
+    settlement_approved,
 )
 from agent.stage_orchestrator import PipelineStageOrchestrator
 from agent.tools import execute_tool
@@ -143,6 +146,7 @@ from knowledge.vector_retrieval import (
     retrieve_vector_knowledge,
 )
 from models import AnswerMode, QueryContext, ResolutionPolicy, ResponseMode, TerminalOutcome
+from utils.language import get_calculation_not_approved_message
 from utils.metrics import metrics
 from utils.privacy_logging import hash_private_identifier
 from utils.query_validation import extract_query_topics, validate_tool_relevance
@@ -2490,6 +2494,11 @@ def _attempt_evidence_reanalysis(ctx: QueryContext, anomaly: str) -> "StageResul
     ctx.resolved_query_source = routing_query_source
     if routing_query_source == "llm_active_canonical":
         ctx.semantic_locked = True
+    _res = _early_answer_unapproved(ctx)
+    ctx = _res.ctx
+    if _res.terminal:
+        _reanalysis_trace("calculation_not_approved")
+        return StageResult(ctx, terminal=True)
     _finalize_answer_kind(ctx)
 
     _retrieval_tier = _resolve_vector_tier(ctx)
@@ -2975,6 +2984,26 @@ class StageResult:
     terminal: bool = False
 
 
+def _early_answer_unapproved(ctx: QueryContext) -> StageResult:
+    """Withhold a contract payment while no specialist has approved its calculation (terminal, audit F26).
+
+    ``ground_scenario_request`` already refuses to calculate one. This stage tells the reader why, before a model could
+    write an amount of its own. It reads the question and, once Stage 0.2 has run, its English wording.
+    """
+    asked = [ctx.query, ctx.resolved_query]
+    if ctx.answer_mode == AnswerMode.REPORT.value:
+        # The lines below a report track's question describe the rest of the report.
+        asked = [leading_question(question) for question in asked]
+    if settlement_approved() or not any(asks_for_settlement(question) for question in asked):
+        return StageResult(ctx, terminal=False)
+    t_stage = time.time()
+    ctx.skip_sql = True
+    ctx.skip_sql_reason = "calculation_not_approved"
+    ctx = summarizer.answer_evidence_unavailable(ctx, get_calculation_not_approved_message(ctx.lang_code))
+    _emit_trace_stage(ctx, "stage_4_calculation_not_approved", t_stage, calculation="settlement")
+    return StageResult(ctx, terminal=True)
+
+
 def _early_answer_clarify(ctx: QueryContext) -> StageResult:
     """Produce the clarify answer when resolution policy is CLARIFY (terminal).
 
@@ -3278,6 +3307,10 @@ def _process_query_impl(
     ctx = stages.run("stage_0_prepare_context", planner.prepare_context)
     _trace_stage("stage_0_prepare_context", t_stage, conceptual=ctx.is_conceptual, lang=ctx.lang_code)
 
+    if stages.run_terminal("stage_0_calculation_not_approved", _early_answer_unapproved):
+        return stages.context
+    ctx = stages.context
+
     # Brief is a separate knowledge-only product contract. It deliberately
     # exits before question analysis, vector/domain retrieval, typed tools,
     # SQL, analytical enrichment, structured summarization, and charting.
@@ -3393,6 +3426,10 @@ def _process_query_impl(
     ctx.resolved_query_source = routing_query_source
     if routing_query_source == "llm_active_canonical":
         ctx.semantic_locked = True
+
+    if stages.run_terminal("stage_0_2_calculation_not_approved", _early_answer_unapproved):
+        return stages.context
+    ctx = stages.context
 
     _finalize_answer_kind(ctx)
 

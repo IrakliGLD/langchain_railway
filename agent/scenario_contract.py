@@ -13,6 +13,7 @@ import math
 import re
 from typing import Any, Iterable, Mapping
 
+import config
 from config_metrics.metric_units import metric_is_additive
 
 _SCENARIO_METRICS = frozenset({
@@ -386,6 +387,50 @@ def _factor_candidates(query: str, metric_name: str) -> list[tuple[float, int, i
     return candidates
 
 
+# A payment under a contract is asked for with an agreed price and words for money or energy. The three languages are
+# read side by side, because the English wording exists only once a model has translated the question.
+_DIFFERENCE_CONTRACT_RE = re.compile(
+    r"\bcfds?\b|\bcontracts?[\s-]+for[\s-]+differences?\b|\btwo[- ]way\s+contract|\bstrike\b|"
+    r"სხვაობის\s+(?:ხელშეკრულებ|კონტრაქტ)|(?:контракт|договор)\w*\s+на\s+разниц",
+    re.I,
+)
+_PURCHASE_CONTRACT_RE = re.compile(r"\bppas?\b|\bpower\s+purchase\s+agreements?\b", re.I)
+_CURRENCY = r"(?:us\s+)?(?:usd|gel|eur|dollars?|euros?|laris?|tetri|cents?)\b|[$€₾]|(?:აშშ\s+)?დოლარ|ლარ|ევრო|თეთრ|ცენტ|лари|долл|евро|тетри|цент"
+_AGREED_PRICE_RE = re.compile(
+    rf"(?<![\d.,])(?!(?:19|20)\d\d\s)\d[\d.,]*\s*(?:{_CURRENCY})|(?:{_CURRENCY})\s*(?!(?:19|20)\d\d\b)\d|"
+    r"\bstrike(?:\s+price)?(?:\s+(?:of|is|at))?\s*[:=]?\s*\d",
+    re.I,
+)
+_DELIVERED_ENERGY_RE = re.compile(r"\d\s*(?:[kmg]wh\b|(?:კ|მგ|გ)?ვტ|[кмг]?вт\s*[·*⋅.-]?\s*ч)", re.I)
+_SETTLED_AMOUNT_RE = re.compile(
+    r"\bpay-?(?:offs?|outs?)\b|\bcompensat|\bsettle|ანაზღაურ|კომპენსაც|выплат|компенсац", re.I
+)
+_MONEY_RECEIVED_RE = re.compile(
+    r"\b(?:pays?|paid|payments?|incomes?|revenues?|earn\w*|receiv\w+|profits?|owe[sd]?|amounts?)\b|"
+    r"გადახდ|გადაიხ|შემოსავ|მივიღ|მიიღ|მოგებ|доход|выручк|получ|заплат|плат[её]ж|прибыл",
+    re.I,
+)
+_ASKS_WHY_RE = re.compile(r"\bwhy\b|რატომ|почему", re.I)
+
+
+def settlement_approved() -> bool:
+    return "settlement" in config.APPROVED_CALCULATIONS
+
+
+def asks_for_settlement(query: str) -> bool:
+    """Whether the question asks for the money due under a contract at an agreed price."""
+
+    text = str(query or "")
+    if _factor_candidates(text, "scenario_payoff"):
+        return True
+    if _ASKS_WHY_RE.search(text) or not _AGREED_PRICE_RE.search(text):
+        return False
+    settled = bool(_SETTLED_AMOUNT_RE.search(text))
+    if _DIFFERENCE_CONTRACT_RE.search(text):
+        return settled or bool(_MONEY_RECEIVED_RE.search(text) or _DELIVERED_ENERGY_RE.search(text))
+    return settled and bool(_PURCHASE_CONTRACT_RE.search(text))
+
+
 def ground_scenario_request(
     raw_query: str,
     request: Mapping[str, Any],
@@ -406,6 +451,8 @@ def ground_scenario_request(
         return None
     metric_name = str(request.get("metric_name") or "")
     if metric_name not in _SCENARIO_METRICS:
+        return None
+    if metric_name == "scenario_payoff" and not settlement_approved():
         return None
     if request.get("scenario_volume") is not None:
         return None

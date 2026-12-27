@@ -194,6 +194,25 @@ def get_evidence_unavailable_message(lang_code: str) -> str:
     return messages.get(lang_code, messages["en"])
 
 
+def get_calculation_not_approved_message(lang_code: str) -> str:
+    """Localized reason for withholding a calculation that no specialist has approved."""
+    messages = {
+        "ka": (
+            "ეს გამოთვლა გამორთულია, სანამ სპეციალისტი არ დაამტკიცებს. "
+            "შეგიძლიათ მოითხოვოთ დაფიქსირებული თვიური ფასები."
+        ),
+        "ru": (
+            "Этот расчёт отключён, пока его не одобрит специалист. "
+            "Можно запросить наблюдавшиеся цены по месяцам."
+        ),
+        "en": (
+            "This calculation is switched off until a specialist has approved it. "
+            "You can still ask for the observed monthly prices."
+        ),
+    }
+    return messages.get(lang_code, messages["en"])
+
+
 def get_transient_failure_message(lang_code: str) -> str:
     """Localized, content-free response for a temporary provider failure."""
     messages = {

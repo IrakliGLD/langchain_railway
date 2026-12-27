@@ -14,7 +14,8 @@ os.environ.setdefault("ENAI_EVALUATE_SECRET", "test-evaluate-key")
 os.environ.setdefault("MODEL_TYPE", "openai")
 os.environ.setdefault("OPENAI_API_KEY", "test-openai-key")
 
-from core.provider_clients import GeminiChat, OpenAIChat  # noqa: E402
+from core import provider_clients  # noqa: E402
+from core.provider_clients import GeminiChat, OpenAIChat, Reply, _Client  # noqa: E402
 from tests import provider_wire as wire  # noqa: E402
 from tests.provider_wire import provider  # noqa: E402
 
@@ -28,6 +29,8 @@ KEPT_DEADLINE = {name: arguments["timeout"] for name, (_, _, _, arguments, metho
 KEPT_TEMPERATURE = {"report_compatible_resampled": 0.4}
 # GPT-5 reasoning models reject a temperature, so a resampled call must leave it out.
 NO_TEMPERATURE = {"openai_resampled"}
+# A reply that was cut off was read as a shorter one (audit F32). It is now an error.
+CUT_OFF = {"parsed": None, "parse_failed": True}
 
 
 @pytest.fixture(autouse=True)
@@ -87,7 +90,10 @@ def test_each_request_and_reply_matches_the_recording(name):
 def test_unusual_replies_read_the_same(case):
     name, variant = case.split("/")
     result = wire.call(CLIENTS, name, variant)["result"]
-    assert reading(result) == reading(RECORDED["replies"][case]) and result["is_text"]
+    expected = reading(RECORDED["replies"][case])
+    if variant == "cut_off" and "parsed" in expected:
+        expected |= CUT_OFF
+    assert reading(result) == expected and result["is_text"]
 
 
 @pytest.mark.parametrize("case", RECORDED["failures"])
@@ -115,13 +121,53 @@ def test_the_real_report_schemas_are_sent_unchanged(case):
     ('Here it is:\n```json\n{"title": "A"}\n```', {"title": "A"}),
     ('{"title": "A\nB"}', {"title": "A\nB"}),
     ('{"title": "use ``` here"}', {"title": "use ``` here"}),
-    ('{"title": "A", "note": "cut of', {"title": "A", "note": "cut of"}),
-    ('{"title": "A", "count": 1, "no', {"title": "A", "count": 1}),
 ])
-def test_json_that_is_wrapped_loose_or_cut_off_is_still_read(text, parsed):
+def test_json_that_is_wrapped_or_loose_is_still_read(text, parsed):
     client = wire.build(OpenAIChat, wire.RESPONSES).with_structured_output(wire.SCHEMA, method="json_schema")
     with provider({"text": text}):
         assert client.invoke(wire.MESSAGES)["parsed"] == parsed
+
+
+@pytest.mark.parametrize("arguments", [wire.RESPONSES, wire.COMPATIBLE], ids=["responses", "chat"])
+@pytest.mark.parametrize("text", [
+    '{"title": "A", "note": "cut of', '{"title": "A", "count": 1, "no', '{"title": "A", "count": 1', '```json\n{"title": "A"',
+])
+def test_json_that_was_cut_off_is_an_error_and_not_a_shorter_reply(text, arguments):
+    client = wire.build(OpenAIChat, arguments).with_structured_output(wire.SCHEMA, method="json_schema")
+    with provider({"text": text}):
+        result = client.invoke(wire.MESSAGES)
+    assert result["parsed"] is None and isinstance(result["parsing_error"], ValueError)
+
+
+@pytest.mark.parametrize("method", ["json_schema", "function_calling"])
+@pytest.mark.parametrize("ended, reason", [
+    ({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}, "max_output_tokens"),
+    ({"status": "incomplete", "incomplete_details": None}, "incomplete"),
+    ({"finish_reason": "length"}, "length"),
+    ({"finish_reason": "content_filter"}, "content_filter"),
+    ({"finish_reason": "MAX_TOKENS"}, "MAX_TOKENS"),
+    ({"finish_reason": "SAFETY"}, "SAFETY"),
+    ({"finish_reason": "RECITATION"}, "RECITATION"),
+])
+def test_a_reply_the_provider_ended_early_is_refused_even_when_it_looks_whole(ended, reason, method):
+    """Gemini hands over function arguments already parsed, so only the ending can show that they are part of a reply."""
+    whole = {"title": "A", "count": 1, "note": None}
+
+    class Ended(_Client):
+        def _send(self, _messages, _output, **_options):
+            return Reply(json.dumps(whole), None, ended, whole)
+
+    result = Ended().with_structured_output(wire.SCHEMA, method=method).invoke([])
+    assert result["parsed"] is None and result["raw"].cut_off == reason
+    assert isinstance(result["parsing_error"], provider_clients.IncompleteReply) and reason in str(result["parsing_error"])
+
+
+@pytest.mark.parametrize("ended", [
+    {}, {"finish_reason": None}, {"finish_reason": "stop"}, {"finish_reason": "STOP"}, {"finish_reason": "tool_calls"},
+    {"status": "completed", "incomplete_details": None},
+])
+def test_a_reply_that_ended_normally_is_not_cut_off(ended):
+    assert Reply("text", None, ended).cut_off is None
 
 
 def test_function_arguments_may_hold_a_raw_line_break():

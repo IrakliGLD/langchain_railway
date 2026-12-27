@@ -15,6 +15,10 @@ from typing import Any
 
 # These models have no Chat Completions endpoint.
 _RESPONSES_ONLY = ("gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro")
+# The finish reasons, in lower case, that mean the provider stopped before the model was done.
+_ENDED_EARLY = frozenset({
+    "length", "max_tokens", "content_filter", "safety", "recitation", "blocklist", "prohibited_content", "spii",
+})
 
 
 @dataclass(frozen=True)
@@ -24,6 +28,19 @@ class Reply:
     response_metadata: dict[str, Any] = field(default_factory=dict)
     # What the model passed to the one function it was given. Text until parsed.
     arguments: str | dict[str, Any] | None = None
+
+
+    @property
+    def cut_off(self) -> str | None:
+        """Why the provider ended this reply early, or None when the model finished it."""
+        if self.response_metadata.get("status") == "incomplete":
+            return (self.response_metadata.get("incomplete_details") or {}).get("reason") or "incomplete"
+        ended = self.response_metadata.get("finish_reason")
+        return ended if str(ended).lower() in _ENDED_EARLY else None
+
+
+class IncompleteReply(ValueError):
+    """The provider ended the reply early, so what arrived may be only part of the answer."""
 
 
 @dataclass(frozen=True)
@@ -66,7 +83,9 @@ class _Structured:
     def invoke(self, messages, **options) -> dict[str, Any]:
         reply = self.client._send(messages, self.output, **options)
         parsed = error = None
-        if self.output.method == "function_calling":
+        if reply.cut_off:
+            error = IncompleteReply(f"The provider ended the reply early: {reply.cut_off}")
+        elif self.output.method == "function_calling":
             parsed = reply.arguments
             if isinstance(parsed, str):
                 try:
@@ -82,17 +101,12 @@ class _Structured:
 
 
 def _parse(text: str) -> Any:
-    """Read JSON, fenced or not. A reply that hit the token limit keeps the part that arrived."""
-    from pydantic_core import from_json
-
+    """Read JSON, fenced or not. Part of an object is an error: nothing later can tell that the rest is missing."""
     fenced = None if text.lstrip().startswith(("{", "[")) else re.search(r"```(?:json)?(.*)", text, re.DOTALL)
     if fenced:
         text = fenced[1].strip("`\n ")
-    try:
-        # Some models leave raw line breaks inside strings.
-        return json.loads(text, strict=False)
-    except ValueError:
-        return from_json(text, allow_partial="trailing-strings")
+    # Some models leave raw line breaks inside strings.
+    return json.loads(text, strict=False)
 
 
 def _usage(prompt, completion, total, cached=None, written=None) -> dict[str, Any]:

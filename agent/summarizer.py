@@ -694,7 +694,7 @@ def answer_clarify(ctx: QueryContext) -> QueryContext:
 
 
 # Clarification/conceptual answers bypass numeric grounding and cite background knowledge only.
-def answer_evidence_unavailable(ctx: QueryContext) -> QueryContext:
+def answer_evidence_unavailable(ctx: QueryContext, message: str = "") -> QueryContext:
     """Terminal degraded answer for a data request whose evidence is unavailable.
 
     P4.4 (finding H12): when a data-primary request's generated SQL fails
@@ -704,6 +704,7 @@ def answer_evidence_unavailable(ctx: QueryContext) -> QueryContext:
     message is a fixed template rather than LLM output, structurally cannot
     invent numeric claims. Anti-retry-storm behavior is preserved: this is a
     normal HTTP 200 answer, not a 4xx that would trigger client retries.
+    ``message`` replaces the general text when the caller knows a closer reason.
 
     Reads: ctx.lang_code, ctx.skip_sql_reason
     Writes: ctx.summary, summary_source, summary_claims, grounding/gate state,
@@ -711,7 +712,7 @@ def answer_evidence_unavailable(ctx: QueryContext) -> QueryContext:
     """
     ctx.grounding_policy = GroundingPolicy.NOT_APPLICABLE
     ctx.summary_domain_knowledge = ""
-    ctx.summary = get_evidence_unavailable_message(getattr(ctx, "lang_code", "") or "en")
+    ctx.summary = message or get_evidence_unavailable_message(getattr(ctx, "lang_code", "") or "en")
     ctx.summary_source = "evidence_unavailable"
     ctx.summary_claims = []
     ctx.summary_citations = ["evidence_unavailable"]

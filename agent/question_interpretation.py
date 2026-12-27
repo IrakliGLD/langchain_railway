@@ -140,7 +140,7 @@ def _primary_query_surface(raw_query: str) -> str:
     return query_text
 
 
-def _leading_question(raw_query: str) -> str:
+def leading_question(raw_query: str) -> str:
     """Return the question asked, without context appended beneath it.
 
     A report track query carries its primary question on the first line and
@@ -165,7 +165,7 @@ def _asked_question_surface(raw_query: str) -> str:
     still a reason to leave the analyzer's own routing alone.
     """
 
-    return _leading_question(_primary_query_surface(raw_query)).lower()
+    return leading_question(_primary_query_surface(raw_query)).lower()
 
 
 def _question_asks_about(raw_query: str, tokens: tuple[str, ...]) -> bool:
@@ -282,7 +282,7 @@ def _apply_technical_indicator_bundle_guardrail(
     # Carry the question forward, not the block beneath it: a guardrail that
     # only fires on the question must not rewrite canonical_query_en into its
     # research title, coverage bullets, and the whole report request.
-    primary_query = _leading_question(_primary_query_surface(raw_query))
+    primary_query = leading_question(_primary_query_surface(raw_query))
     resolved_metric = _resolved_quantity_metric_from_query(primary_query) or "generation"
     payload = qa.model_dump(mode="json")
     payload["canonical_query_en"] = primary_query or payload.get("canonical_query_en") or raw_query
@@ -386,7 +386,7 @@ def _apply_quantity_trend_guardrail(
     # Carry the question forward, not the block beneath it: a guardrail that
     # only fires on the question must not rewrite canonical_query_en into its
     # research title, coverage bullets, and the whole report request.
-    primary_query = _leading_question(_primary_query_surface(raw_query))
+    primary_query = leading_question(_primary_query_surface(raw_query))
     resolved_metric = _resolved_quantity_metric_from_query(primary_query)
     if resolved_metric is None:
         return qa, False
@@ -536,7 +536,7 @@ def _apply_pairwise_correlation_guardrail(
     # Carry the question forward, not the block beneath it: a guardrail that
     # only fires on the question must not rewrite canonical_query_en into its
     # research title, coverage bullets, and the whole report request.
-    primary_query = _leading_question(_primary_query_surface(raw_query))
+    primary_query = leading_question(_primary_query_surface(raw_query))
     pair = _supported_pairwise_metrics(primary_query)
     if len(pair) < 2:
         return qa, False
