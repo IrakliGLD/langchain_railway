@@ -24,6 +24,7 @@ import pytest
 
 from agent import summarizer
 from contracts.question_analysis import AnswerKind
+from core.provider_clients import IncompleteReply
 from models import QueryContext, TerminalOutcome
 from utils.provider_attempts import (
     ProviderDeliveryDisposition,
@@ -103,6 +104,20 @@ class TestStructuredDataPathDegrades:
 
         assert out.summary_source == "legacy_text_fallback"
         assert "10" in out.summary
+
+    @pytest.mark.parametrize("write", [summarizer.summarize_data, summarizer.answer_conceptual])
+    def test_a_fallback_answer_that_was_cut_off_is_not_shown(self, write, monkeypatch):
+        def cut_off(*_args, **_kwargs):
+            raise IncompleteReply("The provider ended the reply early: length")
+
+        monkeypatch.setattr(summarizer, "llm_summarize_structured", cut_off)
+        monkeypatch.setattr(summarizer, "llm_summarize", cut_off)
+
+        out = write(_data_ctx())
+
+        assert out.summary_source == "unusable_summary"
+        assert out.terminal_outcome == TerminalOutcome.TRANSIENT_FAILURE.value
+        assert "try again" in out.summary.lower() and out.summary_claims == []
 
 
 class TestTimeoutClassification:

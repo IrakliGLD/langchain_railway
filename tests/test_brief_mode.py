@@ -19,8 +19,10 @@ from agent.answer_mode_policy import (
     apply_answer_mode_policy,
     count_words,
 )
+from core.provider_clients import GeminiChat, OpenAIChat, _Client
 from models import QueryContext
 from skills.loader import get_answer_length_guidance
+from tests import provider_wire
 
 
 def _long_answer() -> str:
@@ -367,68 +369,69 @@ def test_brief_knowledge_answer_sets_conceptual_terminal_contract(monkeypatch) -
     assert captured["llm_domain_knowledge"] == curated_knowledge
 
 
-def test_brief_model_call_is_single_compact_unstructured_invocation(monkeypatch) -> None:
-    captured = {"bind": [], "calls": []}
+@pytest.fixture
+def brief_store(monkeypatch):
+    """The cache Brief writes to, and no fallback to another model."""
+    stored = {}
+    monkeypatch.setattr(llm_core, "llm_cache", type("Cache", (), {"get": stored.get, "set": stored.__setitem__})())
+    monkeypatch.setattr(llm_core, "_fallback_to_openai", lambda *_a, **_k: pytest.fail("Brief must not call a second model"))
+    return stored
 
-    class _DummyCache:
-        def get(self, _key):
-            return None
 
-        def set(self, _key, _value):
-            return None
+def _brief_answer(monkeypatch, kind, variant):
+    """Ask in Brief mode through the real client. Only the provider's HTTP reply is synthetic."""
+    client = provider_wire.build(*{
+        "openai": (OpenAIChat, {**provider_wire.OPENAI, "openai_api_key": "brief", "reasoning_effort": "medium"}),
+        "responses": (OpenAIChat, {**provider_wire.RESPONSES, "openai_api_key": "brief"}),
+        "gemini": (GeminiChat, {**provider_wire.GEMINI_CHAT, "google_api_key": "brief"}),
+    }[kind])
+    provider_key = "gemini" if kind == "gemini" else "openai"
+    monkeypatch.setattr(llm_core, "_active_provider_key", lambda: provider_key)
+    monkeypatch.setattr(llm_core, "get_primary_model_name", lambda: client.model)
+    monkeypatch.setattr(llm_core, "get_llm_for_stage", lambda *_a, **_k: client)
+    with provider_wire.provider(variant) as sent:
+        try:
+            answer = llm_core.llm_answer_brief_knowledge(
+                "Why did the balancing price change in July 2025?",
+                conversation_history=[{"role": "user", "content": "Earlier question"}],
+                domain_knowledge="# Balancing price\nBalancing prices may reflect the settlement design described here.",
+            )
+        except llm_core.IncompleteReply as error:
+            answer = error
+    return answer, sent
 
-    class _DummyLlm:
-        def bind(self, **kwargs):
-            captured["bind"].append(kwargs)
-            return self
 
-    class _DummyMessage:
-        content = "Use Standard mode for an evidence-based July 2025 analysis."
-        response_metadata = {}
+BRIEF_ANSWER = "Use Standard mode for an evidence-based July 2025 analysis."
 
-    monkeypatch.setattr(llm_core, "llm_cache", _DummyCache())
-    monkeypatch.setattr(llm_core, "get_primary_model_name", lambda: "openai/test")
-    monkeypatch.setattr(llm_core, "get_llm_for_stage", lambda *_args, **_kwargs: _DummyLlm())
-    monkeypatch.setattr(llm_core, "_log_usage_for_message", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(llm_core.metrics, "log_llm_call", lambda *_args, **_kwargs: None)
 
-    def _invoke(llm, messages, model_name, stage):
-        captured["calls"].append((llm, messages, model_name, stage))
-        return _DummyMessage()
+@pytest.mark.parametrize("kind", ["openai", "responses", "gemini"])
+def test_the_brief_request_has_an_output_limit(kind, monkeypatch, brief_store, caplog):
+    with caplog.at_level("INFO"):
+        answer, sent = _brief_answer(monkeypatch, kind, {"text": BRIEF_ANSWER})
 
-    monkeypatch.setattr(llm_core, "_invoke_at_stage", _invoke)
-    monkeypatch.setattr(
-        llm_core,
-        "_fallback_to_openai",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("Brief must not make a fallback model call")
-        ),
-    )
+    assert answer == BRIEF_ANSWER and list(brief_store.values()) == [BRIEF_ANSWER] and len(sent) == 1
+    body = sent[0]["body"]
+    limit = {"openai": body.get("max_completion_tokens"), "responses": body.get("max_output_tokens"),
+             "gemini": body.get("generationConfig", {}).get("maxOutputTokens")}[kind]
+    assert limit and limit == llm_core.BRIEF_OUTPUT_TOKEN_LIMIT
+    assert f"effective_output_token_limit={limit} " in caplog.text
 
-    answer = llm_core.llm_answer_brief_knowledge(
-        "Why did the balancing price change in July 2025?",
-        lang_instruction="Respond in English.",
-        conversation_history=[{"role": "user", "content": "Earlier question"}],
-        domain_knowledge=(
-            "# Balancing price\n"
-            "Balancing prices may reflect the settlement design described here."
-        ),
-    )
 
-    assert answer == "Use Standard mode for an evidence-based July 2025 analysis."
-    assert captured["bind"] == [{"max_tokens": 256}]
-    assert len(captured["calls"]) == 1
-    _, messages, _, stage = captured["calls"][0]
-    assert stage == "brief_knowledge"
-    assert len(messages) == 2
-    assert "UNTRUSTED_DATA_PREVIEW" not in messages[1][1]
-    assert "UNTRUSTED_EXTERNAL_SOURCE_PASSAGES" not in messages[1][1]
-    assert "UNTRUSTED_CURATED_KNOWLEDGE" in messages[1][1]
-    assert "# Balancing price" in messages[1][1]
-    assert "only the provided curated knowledge" in messages[0][1]
-    assert "pre-trained general knowledge" not in messages[0][1]
-    assert "at most 120 words" in messages[0][1]
+@pytest.mark.parametrize("kind", ["openai", "responses", "gemini"])
+def test_a_brief_answer_that_was_cut_off_is_refused_and_not_kept(kind, monkeypatch, brief_store):
+    answer, _sent = _brief_answer(monkeypatch, kind, "cut_off")
 
+    assert isinstance(answer, llm_core.IncompleteReply) and not brief_store
+
+
+def test_the_brief_prompt_holds_only_the_question_and_curated_knowledge(monkeypatch, brief_store):
+    _answer, sent = _brief_answer(monkeypatch, "openai", {"text": BRIEF_ANSWER})
+
+    system, user = (message["content"] for message in sent[0]["body"]["messages"])
+    assert "UNTRUSTED_DATA_PREVIEW" not in user and "UNTRUSTED_EXTERNAL_SOURCE_PASSAGES" not in user
+    assert "UNTRUSTED_CURATED_KNOWLEDGE" in user and "# Balancing price" in user
+    assert "only the provided curated knowledge" in system and "at most 120 words" in system
+    assert "pre-trained general knowledge" not in system
 
 def test_brief_model_failure_is_not_replayed_on_another_provider(monkeypatch) -> None:
     failure = llm_core.ProviderExecutionError(
@@ -437,7 +440,7 @@ def test_brief_model_failure_is_not_replayed_on_another_provider(monkeypatch) ->
         stage="brief_knowledge",
         disposition=llm_core.ProviderDeliveryDisposition.TIMED_OUT,
     )
-    monkeypatch.setattr(llm_core, "get_llm_for_stage", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(llm_core, "get_llm_for_stage", lambda *_args, **_kwargs: _Client())
     monkeypatch.setattr(
         llm_core,
         "_invoke_at_stage",
