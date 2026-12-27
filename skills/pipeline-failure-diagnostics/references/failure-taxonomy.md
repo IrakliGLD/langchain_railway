@@ -49,7 +49,9 @@ where `<X>` was correct and `<Y>` is "safer" (`KNOWLEDGE` or `TIMESERIES`). The 
 
 **Also check the writing time**: the model used to write every legal answer twice, in the answer and in `claims`. The second copy was 15–32% of four real list replies (2026-12-24), and both first runs hit the request deadline. A legal answer is now requested without `claims`, and a list names the law once above its items instead of after each one. With the full search, two real comparisons still took 121 and 141 s at high effort (2026-12-25), so a legal answer now thinks at most at `medium`.
 
-**Also check the points that change the list**: a legal list can be shorter for some groups. Points 4.1 to 4.3 of Article 3 (market rules) name the group and the documents only by letter, and answers left them out (2026-12-26). The packer now explains the letters in `LIST_CASES`. If such a point is missing from an answer, look for it in `list_cases` of the stage 0.3 trace first.
+**Also check the points that change the list**: a legal list can be shorter for some groups. Points 4.1 to 4.3 of Article 3 (market rules) name the group and the documents only by letter, and answers left them out (2026-12-26). The packer now explains the letters in `LIST_CASES`. If such a point is missing from an answer, look for it in `list_cases` of the stage 0.3 trace first, then in `dropped_passages`. If it is in `list_cases`, the model left it out: with all six points of Article 3 in the prompt, four real answers of 2026-12-27 gave 19 of 24. Naming the points in the instruction did not help (14 of 18).
+
+**Also check how many passages were found**: one passage where nine are asked for means that one document took the whole choice. "Georgia" in an English question matches the title "Law of Georgia", and that law's only candidate shut out 53 others (2026-12-27, fixed in `apply_document_diversity`).
 
 **Also check the references**: the prompt said how to write an article reference but not that one is required, and one real comparison had none. `LEGAL REFERENCE CONTRACT` in the prompt now requires them, and `article_references` in the `answer_boundary` trace counts them.
 

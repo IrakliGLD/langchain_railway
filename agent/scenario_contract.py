@@ -395,6 +395,7 @@ _DIFFERENCE_CONTRACT_RE = re.compile(
     re.I,
 )
 _PURCHASE_CONTRACT_RE = re.compile(r"\bppas?\b|\bpower\s+purchase\s+agreements?\b", re.I)
+_ANY_CONTRACT_RE = re.compile(r"\bcontracts?\b|\bagreements?\b|ხელშეკრულებ|კონტრაქტ|договор|контракт", re.I)
 _CURRENCY = r"(?:us\s+)?(?:usd|gel|eur|dollars?|euros?|laris?|tetri|cents?)\b|[$€₾]|(?:აშშ\s+)?დოლარ|ლარ|ევრო|თეთრ|ცენტ|лари|долл|евро|тетри|цент"
 _AGREED_PRICE_RE = re.compile(
     rf"(?<![\d.,])(?!(?:19|20)\d\d\s)\d[\d.,]*\s*(?:{_CURRENCY})|(?:{_CURRENCY})\s*(?!(?:19|20)\d\d\b)\d|"
@@ -410,11 +411,29 @@ _MONEY_RECEIVED_RE = re.compile(
     r"გადახდ|გადაიხ|შემოსავ|მივიღ|მიიღ|მოგებ|доход|выручк|получ|заплат|плат[её]ж|прибыл",
     re.I,
 )
+# A plant's size gives the energy as well as a delivered amount does.
+_PLANT_SIZE_RE = re.compile(r"\d\s*[kmg]w\b", re.I)
+_ASKS_AMOUNT_RE = re.compile(r"\bhow\s+much\b|\bcalculat|\bcompute|რამდენ|გამოთვალ|გამოიანგარიშ|сколько|р[ао]сс?ч[иеё]т|посчита", re.I)
+_ASKS_RULES_RE = re.compile(
+    r"\bdocuments?\b|\bregist(?:er|ration)|\blicen[cs]|\bappl(?:y|ies|ication)\b|\brequire(?:d|ments?)\b|\bconditions?\b|\brules?\b|"
+    r"დოკუმენტ|რეგისტრ|ლიცენზი|განაცხად|წეს|პირობ|მოთხოვნ|документ|регистр|лиценз|заяв|правил|услови|требован",
+    re.I,
+)
+_CHEAPER_RE = re.compile(r"\bcheap|\bexpensive|იაფ|ძვირ|дешев|дорож", re.I)
+_COMPARES_RE = re.compile(
+    r"\bcompar|\bthan\b(?!\s*[\d$€])|\bversus\b|\bvs\b|\binstead\b|შედარ|ვიდრე|ნაცვლად|сравн|\bчем\b(?!\s*\d)|вместо", re.I
+)
+_RETAIL_RE = re.compile(r"\bretail|\btariff|\bsupplier|ტარიფ|საცალო|მიმწოდებ|тариф|рознич|поставщик", re.I)
 _ASKS_WHY_RE = re.compile(r"\bwhy\b|რატომ|почему", re.I)
 
 
 def settlement_approved() -> bool:
     return "settlement" in config.APPROVED_CALCULATIONS
+
+
+def _compares_with_retail(text: str) -> bool:
+    """Whether a contract is weighed against a retail price. The word "supplier" or "tariff" alone does not say so."""
+    return bool(_CHEAPER_RE.search(text) or (_COMPARES_RE.search(text) and _RETAIL_RE.search(text)))
 
 
 def asks_for_settlement(query: str) -> bool:
@@ -426,9 +445,16 @@ def asks_for_settlement(query: str) -> bool:
     if _ASKS_WHY_RE.search(text) or not _AGREED_PRICE_RE.search(text):
         return False
     settled = bool(_SETTLED_AMOUNT_RE.search(text))
+    money = settled or bool(_MONEY_RECEIVED_RE.search(text))
+    energy = bool(_DELIVERED_ENERGY_RE.search(text))
     if _DIFFERENCE_CONTRACT_RE.search(text):
-        return settled or bool(_MONEY_RECEIVED_RE.search(text) or _DELIVERED_ENERGY_RE.search(text))
-    return settled and bool(_PURCHASE_CONTRACT_RE.search(text))
+        # A price and an energy amount are enough, unless the question is about what to file or which rules apply.
+        only_rules = _ASKS_RULES_RE.search(text) and not _ASKS_AMOUNT_RE.search(text)
+        return money or (energy and not only_rules)
+    if settled and _PURCHASE_CONTRACT_RE.search(text):
+        return True
+    named = _PURCHASE_CONTRACT_RE.search(text) or _ANY_CONTRACT_RE.search(text)
+    return bool(named and money and (energy or _PLANT_SIZE_RE.search(text)) and not _compares_with_retail(text))
 
 
 def ground_scenario_request(

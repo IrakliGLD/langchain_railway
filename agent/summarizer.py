@@ -73,6 +73,7 @@ from core.llm import (
     llm_summarize,
     llm_summarize_structured,
 )
+from core.provider_clients import IncompleteReply
 from knowledge import compact_knowledge_json, get_brief_knowledge_for_query
 from models import GroundingPolicy, QueryContext, ResolutionPolicy, TerminalOutcome
 from utils.language import (
@@ -798,6 +799,15 @@ def answer_unusable_summary(ctx: QueryContext) -> QueryContext:
     return ctx
 
 
+def _plain_text_answer(*args, **kwargs) -> str:
+    """The fallback answer, or nothing when the model did not finish it."""
+    try:
+        return llm_summarize(*args, **kwargs)
+    except IncompleteReply as exc:
+        log.warning("The plain-text answer is not usable: %s", exc)
+        return ""
+
+
 def answer_brief_knowledge(ctx: QueryContext) -> QueryContext:
     """Produce a curated-knowledge Brief response with one model stage."""
     ctx.grounding_policy = GroundingPolicy.NOT_APPLICABLE
@@ -1084,7 +1094,7 @@ def answer_conceptual(ctx: QueryContext) -> QueryContext:
             "Structured conceptual summarization failed (%s): %s",
             type(exc).__name__, exc,
         )
-        ctx.summary = llm_summarize(
+        ctx.summary = _plain_text_answer(
             ctx.effective_query,
             data_preview="",
             stats_hint=conceptual_hint,
@@ -1102,6 +1112,8 @@ def answer_conceptual(ctx: QueryContext) -> QueryContext:
         ctx.summary_provenance_coverage = 0.0
         ctx.summary_provenance_gate_passed = True
         ctx.summary_provenance_gate_reason = "not_applicable_conceptual"
+        if not str(ctx.summary or "").strip():
+            answer_unusable_summary(ctx)
     ctx.summary = strip_inline_citation_markers(scrub_schema_mentions(ctx.summary))
     _enforce_atomic_conceptual_list(ctx)
     if apply_answer_mode_policy(ctx) and ctx.summary_claims:
@@ -2249,7 +2261,7 @@ def summarize_data(ctx: QueryContext) -> QueryContext:
                 "Structured summarization failed (%s): %s",
                 type(e).__name__, e,
             )
-            ctx.summary = llm_summarize(
+            ctx.summary = _plain_text_answer(
                 routing_query,
                 ctx.preview,
                 ctx.stats_hint,

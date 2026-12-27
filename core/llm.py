@@ -354,6 +354,13 @@ def _response_diagnostics(message) -> tuple[str, int | None]:
     return _content_free_log_value(finish_reason), provider_reported_limit
 
 
+def _refuse_cut_off(message: Any) -> None:
+    """Nothing in part of an answer tells its reader, or the cache, that the rest is missing."""
+    cut_off = getattr(message, "cut_off", None)
+    if cut_off:
+        raise IncompleteReply(f"The provider ended the reply early: {cut_off}")
+
+
 def _message_text(message: Any) -> str:
     """Extract text from either legacy string or provider content-block output."""
     content = getattr(message, "content", None)
@@ -1904,6 +1911,11 @@ SELECT ...
 # -----------------------------
 
 
+# Real Brief answers took 71 to 286 tokens on 2026-12-27, the longest in Georgian. The limit also counts the model's thinking,
+# and a cut-off answer is refused, so it is there to stop a runaway reply and not to shorten answers.
+BRIEF_OUTPUT_TOKEN_LIMIT = 2048
+
+
 def llm_answer_brief_knowledge(
     user_query: str,
     *,
@@ -1978,15 +1990,7 @@ def llm_answer_brief_knowledge(
             if SUMMARIZER_MODEL and _active_provider_key() == "gemini"
             else get_primary_model_name()
         )
-        llm = get_llm_for_stage(SUMMARIZER_MODEL, max_retries=1)
-        bind = getattr(llm, "bind", None)
-        if callable(bind):
-            output_limit = (
-                {"max_output_tokens": 256}
-                if _active_provider_key() == "gemini"
-                else {"max_tokens": 256}
-            )
-            llm = bind(**output_limit)
+        llm = get_llm_for_stage(SUMMARIZER_MODEL, max_retries=1).with_output_limit(BRIEF_OUTPUT_TOKEN_LIMIT)
         message = _invoke_at_stage(
             llm,
             [("system", system), ("user", prompt)],
@@ -1997,9 +2001,10 @@ def llm_answer_brief_knowledge(
             message,
             model_name=primary_model_name,
             attempt_stage="brief_knowledge",
-            effective_output_token_limit=256,
+            effective_output_token_limit=BRIEF_OUTPUT_TOKEN_LIMIT,
         )
         metrics.log_llm_call(time.time() - llm_start)
+        _refuse_cut_off(message)
         answer = str(message.content or "").strip()
         if not answer:
             raise ValueError("Brief knowledge model returned an empty answer")
@@ -2497,6 +2502,7 @@ SYSTEM_GUIDANCE (authoritative rules):
             label="Summarize",
             configured_reasoning_effort=SUMMARIZER_REASONING_EFFORT,
         )
+        _refuse_cut_off(message)
         out = message.content.strip()
         # Phase 1 Optimization: Cache the response for future identical requests
         _cache_set(cache_input, out, cache_token)
@@ -4312,7 +4318,7 @@ def llm_plan_report(
         result = ReportPlan.model_validate(
             normalize_report_plan_semantics(
                 normalize_report_plan_word_budget(
-                    _extract_json_payload(_message_text(message))
+                    _extract_json_payload(_whole_message_text(message))
                 ),
                 planning_context,
             )
@@ -4392,7 +4398,7 @@ def llm_repair_report_plan(
     return ReportPlan.model_validate(
         normalize_report_plan_semantics(
             normalize_report_plan_word_budget(
-                _extract_json_payload(_message_text(message))
+                _extract_json_payload(_whole_message_text(message))
             ),
             planning_context,
         )
@@ -4777,9 +4783,7 @@ _REPORT_WORD_BUDGET_RULES = (
 
 def _whole_message_text(message: Any) -> str:
     """The text of a reply that the model finished."""
-    cut_off = getattr(message, "cut_off", None)
-    if cut_off:
-        raise IncompleteReply(f"The provider ended the reply early: {cut_off}")
+    _refuse_cut_off(message)
     return _message_text(message)
 
 
@@ -5759,7 +5763,7 @@ def _invoke_report_section_contract(
                 else {}
             ),
         )
-        payload = _extract_json_payload(_message_text(message))
+        payload = _extract_json_payload(_whole_message_text(message))
         try:
             result = ReportSectionDraft.model_validate(payload)
         except ValidationError:

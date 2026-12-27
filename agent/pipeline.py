@@ -2831,6 +2831,8 @@ def _run_vector_knowledge_stage(
                 if packed_vector_knowledge is not None
                 else 0
             ),
+            # Keys and numbers only: the log hides any other text.
+            dropped_passages=(packed_vector_knowledge.dropped if packed_vector_knowledge is not None else {}),
             outcome=bundle.outcome.value,
             failure_stage=(
                 bundle.failure.stage.value

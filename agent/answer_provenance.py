@@ -10,6 +10,8 @@ this block must never be able to fail a response, and test fakes exercise
 """
 from __future__ import annotations
 
+from models import TerminalOutcome
+
 _PATH_BY_SUMMARY_SOURCE = {
     "brief_knowledge": "conceptual",
     "generic_renderer": "deterministic_render",
@@ -33,6 +35,30 @@ def _answer_path(summary_source: str) -> str:
     if not summary_source:
         return "unknown"
     return _PATH_BY_SUMMARY_SOURCE.get(summary_source, "narrative_llm")
+
+
+def published_grounding_gate(ctx) -> dict:
+    """What a caller may read about the evidence check.
+
+    Only an answer from data is checked against its evidence. A refusal, a question back or a text about the rules
+    was not, so it must not say that it passed.
+    """
+    gate = {
+        "passed": bool(getattr(ctx, "summary_provenance_gate_passed", False)),
+        "reason": str(getattr(ctx, "summary_provenance_gate_reason", "") or ""),
+        "coverage": float(getattr(ctx, "summary_provenance_coverage", 0.0) or 0.0),
+    }
+    outcome = getattr(ctx, "terminal_outcome", "") or (
+        TerminalOutcome.CONCEPTUAL_ANSWER if getattr(ctx, "is_conceptual", False) else TerminalOutcome.DATA_ANSWER
+    )
+    if outcome == TerminalOutcome.DATA_ANSWER:
+        return gate
+    known = gate["reason"].startswith("not_applicable")
+    return {
+        "passed": False,
+        "reason": gate["reason"] if known else f"not_applicable_{TerminalOutcome(outcome).value}",
+        "coverage": 0.0,
+    }
 
 
 def build_answer_provenance(ctx) -> dict:
@@ -64,9 +90,5 @@ def build_answer_provenance(ctx) -> dict:
             "answer_kind": answer_kind,
             "confidence": confidence,
         },
-        "grounding_gate": {
-            "passed": bool(getattr(ctx, "summary_provenance_gate_passed", False)),
-            "reason": str(getattr(ctx, "summary_provenance_gate_reason", "") or ""),
-            "coverage": float(getattr(ctx, "summary_provenance_coverage", 0.0) or 0.0),
-        },
+        "grounding_gate": published_grounding_gate(ctx),
     }

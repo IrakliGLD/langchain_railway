@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
+from agent.answer_provenance import published_grounding_gate
+
 # Chart rendering fields are intentionally explicit.  Internal diagnostics,
 # model/token/cost telemetry, stage timings, prompts, SQL, claims, and session
 # state are absent by construction.
@@ -87,6 +89,7 @@ def build_public_response_metadata(
     """
 
     del protected_telemetry
+    gate = published_grounding_gate(ctx)
     metadata = project_public_chart_metadata(getattr(ctx, "chart_meta", None))
     metadata.update(
         {
@@ -94,15 +97,9 @@ def build_public_response_metadata(
             "request_id": request_id,
             "summary_citations": list(getattr(ctx, "summary_citations", []) or []),
             "summary_confidence": float(getattr(ctx, "summary_confidence", 0.0) or 0.0),
-            "summary_provenance_coverage": float(
-                getattr(ctx, "summary_provenance_coverage", 0.0) or 0.0
-            ),
-            "summary_provenance_gate_passed": bool(
-                getattr(ctx, "summary_provenance_gate_passed", False)
-            ),
-            "summary_provenance_gate_reason": str(
-                getattr(ctx, "summary_provenance_gate_reason", "") or ""
-            ),
+            "summary_provenance_coverage": gate["coverage"],
+            "summary_provenance_gate_passed": gate["passed"],
+            "summary_provenance_gate_reason": gate["reason"],
             "provenance_query_hash": str(
                 getattr(ctx, "provenance_query_hash", "") or ""
             ),

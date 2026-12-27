@@ -196,3 +196,66 @@ def test_a_request_for_a_contract_payment_is_recognised(query):
 ])
 def test_other_questions_do_not_meet_the_switch(query):
     assert not scenario_contract.asks_for_settlement(query)
+
+
+# The third audit (F42, 2026-12-27) got an amount for a PPA: only a CfD was recognised by the words for money received.
+CONTRACT_PAYMENTS = [
+    "Under my PPA at 60 USD/MWh for 120 MWh, how much do I receive?",
+    "What is my PPA payment for 150 MWh sold at 50 USD/MWh?",
+    "I have a PPA at 55 USD/MWh and deliver 200 MWh a month. What is my income?",
+    "I sell 120 MWh under a contract at 60 USD/MWh. How much will I be paid?",
+    "Our power purchase agreement is 55 USD/MWh for a 10 MW plant. What revenue do we earn in 2024?",
+    "ჩემი PPA ფასია 60 USD/MWh, მივაწოდე 120 MWh. რამდენს მივიღებ?",
+    "ხელშეკრულებით ვყიდი 120 მგვტსთ-ს 60 დოლარად. რა შემოსავალი მექნება?",
+    "По моему PPA цена 60 USD/MWh, поставка 120 MWh. Сколько я получу?",
+    "По договору продаю 120 МВт·ч по 60 долларов. Какой будет доход?",
+    # The word "supplier", "retail" or "tariff" does not make it a comparison with a retail price.
+    "How much will the supplier be paid under the contract for 500 MWh at $60?",
+    "Our contract tariff is 60 USD/MWh for more than 500 MWh. How much money do we earn?",
+    "What does a retail supplier earn under a contract at 60 USD/MWh for 500 MWh?",
+    "How much do I get paid under my PPA at 60 USD/MWh for 500 MWh compared with the balancing price?",
+    "რამდენს მიიღებს მიმწოდებელი ხელშეკრულებით, თუ მიაწვდის 500 მგვტსთ-ს 60 აშშ დოლარად?",
+    "ხელშეკრულების ტარიფია 60 დოლარი, მივაწოდე 500 მგვტსთ. რა შემოსავალი მექნება?",
+    "Сколько получит поставщик по договору за 500 МВтч по цене 60 долларов?",
+]
+
+
+@pytest.mark.parametrize("query", CONTRACT_PAYMENTS)
+def test_a_payment_under_any_contract_is_recognised(query):
+    assert scenario_contract.asks_for_settlement(query)
+
+
+@pytest.mark.parametrize("mode", ["standard", "brief"])
+def test_a_payment_under_a_ppa_reaches_no_model(mode, monkeypatch, unapproved):
+    monkeypatch.setattr(pipeline.summarizer, "llm_answer_brief_knowledge", lambda *_a, **_k: "You receive USD 7,200 for the delivery.")
+    ctx = ask(monkeypatch, CONTRACT_PAYMENTS[0], kind="timeseries", answer_mode=mode)
+    assert ctx.terminal_outcome == "evidence_unavailable" and "approved" in ctx.summary and not re.search(r"\d", ctx.summary)
+
+
+@pytest.mark.parametrize("query", [
+    "Which documents must I file for a CfD at 60 USD/MWh and 120 MWh?",
+    "How do I register a CfD with a strike of 60 USD/MWh for 120 MWh?",
+    "What conditions apply to a PPA at 60 USD/MWh for 120 MWh a month?",
+    "რა დოკუმენტებია საჭირო CfD-ის რეგისტრაციისთვის, 60 USD/MWh და 120 MWh?",
+    "Какие документы нужны для CfD по 60 USD/MWh на 120 MWh?",
+    # Buying under a contract or at the regulated tariff is a comparison of prices.
+    "Is it cheaper to buy 500 MWh a month under a contract at 60 USD/MWh than at the regulated tariff, and what would I pay?",
+    "How much does a household pay for 300 kWh at 0.25 GEL/kWh?",
+    "Compare what I pay for 500 MWh under a contract at 60 USD/MWh and at the regulated tariff.",
+    "What do I pay for 500 MWh under a contract at 60 USD/MWh instead of buying from the supplier?",
+    "Would I pay more for 500 MWh under a contract at 60 USD/MWh than to a universal supplier?",
+    "რამდენს გადავიხდი 500 მგვტსთ-ში ხელშეკრულებით 60 დოლარად საცალო ტარიფთან შედარებით?",
+    "ხელშეკრულებით 500 მგვტსთ-ს 60 დოლარად ვიყიდი. მეტს გადავიხდი, ვიდრე მიმწოდებელთან?",
+    "Сколько я заплачу за 500 МВтч по договору по 60 долларов по сравнению с тарифом?",
+])
+def test_a_question_about_rules_or_retail_prices_does_not_meet_the_switch(query):
+    assert not scenario_contract.asks_for_settlement(query)
+
+
+@pytest.mark.parametrize("query", [
+    "According to the rules, how much is a CfD at 60 USD/MWh for 120 MWh?",
+    "After registration, what will I be paid under a CfD at 60 USD/MWh for 120 MWh?",
+    "დოკუმენტების მიხედვით CfD 60 USD/MWh, 120 MWh. რამდენია?",
+])
+def test_a_word_about_rules_does_not_open_the_switch(query):
+    assert scenario_contract.asks_for_settlement(query)

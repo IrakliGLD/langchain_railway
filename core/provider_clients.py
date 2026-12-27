@@ -29,7 +29,6 @@ class Reply:
     # What the model passed to the one function it was given. Text until parsed.
     arguments: str | dict[str, Any] | None = None
 
-
     @property
     def cut_off(self) -> str | None:
         """Why the provider ended this reply early, or None when the model finished it."""
@@ -66,13 +65,28 @@ class _Output:
 
 
 class _Client:
+    limit_option = "max_tokens"
+
     def invoke(self, messages, **options) -> Reply:
         return self._send(messages, None, **options)
+
+    def with_output_limit(self, tokens: int) -> _Limited:
+        """This client with a limit on what the model may write. Its thinking counts too."""
+        return _Limited(self, tokens)
 
     def with_structured_output(self, schema: dict[str, Any], *, method: str) -> _Structured:
         if method not in ("json_schema", "function_calling"):
             raise ValueError(f"Unsupported structured output method: {method}")
         return _Structured(self, _Output(method, schema))
+
+
+@dataclass(frozen=True)
+class _Limited:
+    client: Any
+    tokens: int
+
+    def invoke(self, messages, **options) -> Reply:
+        return self.client.invoke(messages, **{self.client.limit_option: self.tokens}, **options)
 
 
 @dataclass(frozen=True)
@@ -199,6 +213,8 @@ class OpenAIChat(_Client):
 
 class GeminiChat(_Client):
     """Gemini. The system text goes first in the user turn, as these prompts were written for."""
+
+    limit_option = "max_output_tokens"
 
     def __init__(self, *, model, google_api_key, max_retries=1, request_timeout=None, **options):
         from google import genai

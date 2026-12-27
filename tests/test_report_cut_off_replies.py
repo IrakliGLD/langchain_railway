@@ -16,12 +16,17 @@ import pytest
 
 import core.llm as llm
 from agent.report_document_generation import ReportDocumentGenerationError, generate_report_document
+from agent.report_intent import build_report_planning_context
+from contracts.report import ReportPlan
 from contracts.report_document import ReportDocumentDraft, ReportDocumentSectionRole
-from core.provider_clients import Reply, _Client
+from core.provider_clients import IncompleteReply, Reply, _Client
 from core.report_job_processor import ReportJobFailure, ReportJobProcessor
+from models import QueryContext
+from tests.fixtures_report_manifest import _manifest, _plan_payload
 from tests.test_report_document_pipeline_v2 import _QUERY, _document_components, _valid_document_draft
 from tests.test_report_job_processor import _V2_QUERY, _Control, _lease
 from tests.test_report_research_llm import _response_payload
+from tests.test_report_sections import _draft
 
 METHODS = ["json_schema", "function_calling", "prompt"]
 
@@ -142,3 +147,19 @@ def test_a_report_that_is_cut_off_every_time_ends_after_its_repairs(method, prov
         generate_report_document(
             _QUERY, plan, research_plan, manifest, packets, write_document=llm.llm_write_report_document, max_repair_attempts=2)
     assert client.calls == 3
+
+
+@pytest.mark.parametrize("call", ["plan", "repaired plan", "section", "answer"])
+def test_any_other_text_that_was_cut_off_is_refused_and_not_stored(call, provider):
+    """The text reads whole, so only the provider's reason tells that something is missing."""
+    plan, manifest = ReportPlan.model_validate(_plan_payload()), _manifest()
+    ask, text = {
+        "plan": (lambda: llm.llm_plan_report("Explain the price trend.", manifest), _plan_payload()),
+        "repaired plan": (lambda: llm.llm_repair_report_plan(
+            "Explain the price trend.", manifest, build_report_planning_context(QueryContext(query="Explain the price trend.")), {}, []), _plan_payload()),
+        "section": (lambda: llm.llm_write_report_section("Explain the price trend.", plan, plan.sections[1], manifest), _draft(plan.sections[1])),
+        "answer": (lambda: llm.llm_summarize("What was the price?", "price 10", "Rows: 1"), "The price was 10"),
+    }[call]
+    provider("prompt", (text if isinstance(text, str) else json.dumps(text), "length"))
+    with pytest.raises(IncompleteReply):
+        ask()

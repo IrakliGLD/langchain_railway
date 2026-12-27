@@ -617,6 +617,35 @@ def test_apply_document_diversity_allows_multiple_sections_in_dominant_document(
     assert [result.id for result in results] == ["chunk-1", "chunk-2", "chunk-3"]
 
 
+@pytest.mark.parametrize("top_k, expected", [
+    (4, ["law", "rules-3", "rules-4", "concept"]),
+    # "far" is ranked high too, but it is not as close to the question as the law.
+    (7, ["law", "rules-3", "rules-3b", "rules-4", "rules-5", "concept"]),
+])
+def test_the_places_a_dominant_document_leaves_empty_go_to_the_others(monkeypatch, top_k, expected):
+    """"Georgia" in a question matches the title "Law of Georgia". One passage of that law then came first, its document
+    counted as the dominant one, and the 53 others were left out: the answer said that there are no rules."""
+    monkeypatch.setattr(vector_store, "VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT", 2)
+    monkeypatch.setattr(vector_store, "VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_SECTION", 1)
+    monkeypatch.setattr(vector_store, "VECTOR_KNOWLEDGE_DIVERSITY_SCORE_TOLERANCE", 0.08)
+
+    candidates = [
+        _chunk("law", "law", "16", similarity=0.699),
+        _chunk("rules-3", "rules", "3", similarity=0.771),
+        _chunk("rules-3b", "rules", "3", similarity=0.766),
+        _chunk("rules-4", "rules", "4", similarity=0.764),
+        _chunk("rules-5", "rules", "5", similarity=0.763),
+        _chunk("concept", "concept", "17", similarity=0.713),
+        _chunk("far", "notes", "1", similarity=0.5),
+    ]
+    scores = dict(zip([c.id for c in candidates], (1.013, 0.886, 0.881, 0.879, 0.878, 0.873, 0.87)))
+
+    results = vector_store.apply_document_diversity(candidates, top_k=top_k, candidate_scores=scores)
+
+    # The others are chosen by the usual limits per document and article.
+    assert [chunk.id for chunk in results] == expected
+
+
 def test_apply_document_diversity_missing_section_metadata_uses_unique_chunk_key(monkeypatch):
     monkeypatch.setattr(vector_store, "VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT", 3)
     monkeypatch.setattr(vector_store, "VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_SECTION", 1)

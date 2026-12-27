@@ -1,3 +1,4 @@
+import json
 import os
 
 import sqlalchemy
@@ -325,3 +326,24 @@ def test_pipeline_marks_disabled_or_skipped_retrieval_as_not_run(monkeypatch):
         is VectorRetrievalOutcome.not_run
     )
     assert ctx.vector_knowledge_error == ""
+
+
+def test_the_log_names_the_passages_that_did_not_fit(monkeypatch, caplog):
+    """Live, the log said that 4 passages were dropped and not which. The privacy filter hides any text, so it gives
+    the document's key, the article and the position."""
+    monkeypatch.setattr(pipeline, "ENABLE_VECTOR_KNOWLEDGE_HINTS", True)
+    found = [
+        VectorChunkRecord(id=str(index), document_id="d", source_key="market_rules", document_title="Market Rules", article_number=str(index), chunk_index=index,
+                          text_content="rule " * size, similarity_score=0.9)
+        for index, size in ((3, 40), (4, 90_000))
+    ]
+    bundle = VectorKnowledgeBundle(
+        query="q", retrieval_mode=VectorKnowledgeMode.active, strategy=RetrievalStrategy.hybrid, top_k=2, chunk_count=2, chunks=found,
+        outcome=VectorRetrievalOutcome.matches,
+    )
+    monkeypatch.setattr(pipeline, "retrieve_vector_knowledge", lambda *_args, **_kwargs: bundle)
+    with caplog.at_level("INFO"):
+        pipeline._run_vector_knowledge_stage(pipeline.QueryContext(query="Which documents?"), VectorRetrievalTier.FULL, "Which documents?")
+
+    details = [json.loads(record.getMessage().partition(" ")[2]) for record in caplog.records if record.getMessage().startswith("TRACE_DETAIL")]
+    assert next(d["extra"] for d in details if "dropped_passages" in d["extra"])["dropped_passages"] == {"market_rules 4": [4]}

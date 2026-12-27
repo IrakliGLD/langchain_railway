@@ -221,7 +221,9 @@ expansion) for narrative data; SKIP for deterministic data and for a CLARIFY
 that goes back to the user. The tier is computed by
 `_resolve_vector_retrieval_tier` from the answer route first, then from
 `answer_kind` + `render_style`. Dense candidates must first pass the raw-cosine threshold, then bounded deterministic
-topic/domain/lexical signals reorder the survivors.
+topic/domain/lexical signals reorder the survivors. A document that leads after this
+reordering is chosen first; the places that it leaves empty go to passages of other
+documents about as close to the question as its own (`apply_document_diversity`).
 
 `_select_vector_prompt_max_chars` sets how much of what was found reaches the
 prompt. An answer written from the legal texts (`knowledge_primary`) gets the
@@ -232,6 +234,12 @@ smaller limits.
 An article of up to `WHOLE_ARTICLE_MAX_CHARS` (8,000) comes whole when a part of it
 was found or cited (`resolve_article_chunks`). It is packed after the found and the
 cited paragraphs and before the neighbouring text, and follows `VECTOR_ADJACENCY_MODE`.
+
+A found article that is too long to come whole still brings the points that apply some
+items of a list in the prompt, and the other lists that they cite
+(`resolve_list_point_chunks`). They are packed right after the found and the cited
+paragraphs. A passage that does not fit is left out alone; the stage 0.3 trace gives
+its document, article and position in `dropped_passages`.
 
 After the passages come the laws' own definitions of the terms that the passages use
 (`LEGAL_DEFINITIONS`, up to `DEFINITIONS_MAX_CHARS`, besides the space for passages).

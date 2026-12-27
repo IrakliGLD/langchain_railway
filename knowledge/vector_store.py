@@ -667,7 +667,7 @@ def apply_document_diversity(
 
     max_per_document = max(1, VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_DOCUMENT)
     max_per_section = max(1, VECTOR_KNOWLEDGE_MAX_CHUNKS_PER_SECTION)
-    best_score = max(candidate_scores.values())
+    best_score = max(candidate_scores[candidate.id] for candidate in candidates)
     diversity_floor = (
         best_score - max(0.0, VECTOR_KNOWLEDGE_DIVERSITY_SCORE_TOLERANCE)
     )
@@ -728,8 +728,24 @@ def apply_document_diversity(
             continue
         selected.append(candidate)
         if len(selected) >= top_k:
-            break
-    return selected[:top_k]
+            return selected[:top_k]
+
+    if len(competitive_docs) > 1:
+        return selected
+    # A document can lead because its title has a word of the question. The places
+    # it leaves empty go to passages about as close to the question as its own.
+    closeness_floor = max(float(chunk.similarity_score or 0.0) for chunk in selected) - max(
+        0.0, VECTOR_KNOWLEDGE_DIVERSITY_SCORE_TOLERANCE
+    )
+    others = [
+        candidate
+        for candidate in candidates
+        if candidate.document_id != dominant_doc_id
+        and float(candidate.similarity_score or 0.0) >= closeness_floor
+    ]
+    return selected + apply_document_diversity(
+        others, top_k=top_k - len(selected), candidate_scores=candidate_scores
+    )
 
 
 class KnowledgeVectorStore:
